@@ -24,6 +24,9 @@ jobs:
     - name: Install system dependencies
       run: |
         sudo apt-get update
+        # glog needs libunwind-dev, which conflicts with the LLVM libunwind
+        # of the ubuntu-22.04 runners: ask for it first so that apt replaces it
+        sudo apt-get install -y libunwind-dev
         sudo apt-get install -y \
           build-essential \
           cmake \
