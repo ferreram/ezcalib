@@ -181,7 +181,7 @@ writeCamerasCalib(const std::vector<Camera>& _v_cameras, const std::string& _out
 }
 
 int
-main(int argc, char* argv[])
+runApp(int argc, char* argv[])
 {
   std::cout << "\n===============================================\n";
   std::cout << "\tEZCalib - Multi-Camera Calibration";
@@ -222,4 +222,17 @@ main(int argc, char* argv[])
     writeCamerasCalib(v_cameras);
 
   return 0;
+}
+int
+main(int argc, char* argv[])
+{
+  try
+  {
+    return runApp(argc, argv);
+  }
+  catch (const std::exception& e)
+  {
+    std::cerr << "\nERROR! " << e.what() << "\n";
+    return 1;
+  }
 }

@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-20.04, ubuntu-22.04, ubuntu-24.04]
+        os: [ubuntu-22.04, ubuntu-24.04]
         build_type: [Release]
     
     steps:
@@ -40,7 +40,7 @@ jobs:
       uses: actions/cache@v4
       with:
         path: thirdparty/ceres-solver/install
-        key: ceres-2.1.0-${{ matrix.os }}-${{ matrix.build_type }}
+        key: ceres-2.2.0-${{ matrix.os }}-${{ matrix.build_type }}
 
     - name: Build Ceres Solver
       if: steps.cache-ceres.outputs.cache-hit != 'true'
@@ -48,7 +48,7 @@ jobs:
         cd thirdparty
         git clone https://github.com/ceres-solver/ceres-solver
         cd ceres-solver
-        git checkout 2.1.0
+        git checkout 2.2.0
         mkdir -p build install
         cd build
         cmake .. \
@@ -92,6 +92,11 @@ jobs:
       run: |
         cd build
         make -j$(nproc)
+
+    - name: Test
+      run: |
+        cd build
+        ctest --output-on-failure
 
     # - name: Install
     #   run: |

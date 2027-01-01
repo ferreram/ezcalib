@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 2.8.12)
+cmake_minimum_required(VERSION 3.10)
 project(ezcalib)
 
 if( ${CMAKE_VERSION} VERSION_LESS "3.8.2" )
@@ -81,26 +81,39 @@ target_link_libraries(ethz_apriltag2_lib
     Eigen3::Eigen
 )
 
-add_executable(${PROJECT_NAME} apps/ezcalib.cpp
+add_library(ezcalib_core STATIC
               src/ezcalibrator.cpp
               src/camera.cpp)
 
-target_include_directories(${PROJECT_NAME}
+target_include_directories(ezcalib_core
   PUBLIC
     ${PROJECT_SOURCE_DIR}
     ${PROJECT_SOURCE_DIR}/include
 )
 
-target_link_libraries(${PROJECT_NAME}
-  PRIVATE
+target_link_libraries(ezcalib_core
+  PUBLIC
     Ceres::ceres
     ${OpenCV_LIBS}
     stdc++fs
     ethz_apriltag2_lib
     Sophus::Sophus
-  INTERFACE
     Eigen3::Eigen
-)       
+)
+
+add_executable(${PROJECT_NAME} apps/ezcalib.cpp)
+target_link_libraries(${PROJECT_NAME} PRIVATE ezcalib_core)
+
+###########
+## Tests ##
+###########
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(test_synthetic_calib tests/test_synthetic_calib.cpp)
+  target_link_libraries(test_synthetic_calib PRIVATE ezcalib_core)
+  add_test(NAME synthetic_calib COMMAND test_synthetic_calib)
+endif()
 
 
 # --- Installation Configuration ---

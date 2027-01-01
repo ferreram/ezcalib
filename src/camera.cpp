@@ -1,7 +1,24 @@
 #include "camera.hpp"
 
 #include <experimental/filesystem>
+#include <stdexcept>
 namespace fs = std::experimental::filesystem;
+
+namespace
+{
+
+void
+checkPriorFov(const double _prior_fov_deg)
+{
+  // The prior focal is computed with a pinhole model, whatever the distortion model is
+  if (!(_prior_fov_deg >= 1. && _prior_fov_deg < 180.))
+  {
+    throw std::runtime_error("prior_fov must be in [1, 180[ degrees, but is: " + std::to_string(_prior_fov_deg)
+                             + " (for wider fisheye cameras, use a lower prior such as 120)");
+  }
+}
+
+} // namespace
 
 Camera::Camera(const std::string& _config_file_path)
 {
@@ -18,11 +35,7 @@ Camera::Camera(const std::string& _config_file_path)
   m_prior_fov_deg = fsSettings["prior_fov"].real();
   m_input_images_path = fsSettings["input_images_folder"].string();
 
-  if (m_prior_fov_deg < 1.)
-  {
-    std::cerr << "Provided prior field of view should be positive!  Wrong value here: " << m_prior_fov_deg << "\n";
-    exit(-1);
-  }
+  checkPriorFov(m_prior_fov_deg);
 
   if (!fs::exists(m_input_images_path))
   {
@@ -44,11 +57,7 @@ Camera::Camera(const std::string& _input_images_path,
   , m_dist_model(_dist_model)
   , m_prior_fov_deg(_prior_fov)
 {
-  if (m_prior_fov_deg < 1.)
-  {
-    std::cerr << "Provided prior field of view should be positive!  Wrong value here: " << m_prior_fov_deg << "\n";
-    exit(-1);
-  }
+  checkPriorFov(m_prior_fov_deg);
 
   if (!fs::exists(m_input_images_path))
   {

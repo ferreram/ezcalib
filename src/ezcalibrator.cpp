@@ -1,6 +1,8 @@
 #include "ezcalibrator.hpp"
 
+#include <algorithm>
 #include <set>
+#include <stdexcept>
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/highgui.hpp>
@@ -10,6 +12,49 @@
 
 #include <experimental/filesystem>
 namespace fs = std::experimental::filesystem;
+
+namespace
+{
+
+// Views whose RMSE (in pixels) is above this threshold are considered as badly fitted
+constexpr double kMaxViewRmse = 1.;
+
+// Minimum number of well fitted views required to refine the calibration
+constexpr int kMinRefineViews = 3;
+
+void
+printErrorStats(const std::string& _label, std::vector<double> _v_err)
+{
+  if (_v_err.empty())
+  {
+    std::cout << "\n" << _label << " reproj error: no observation!\n";
+    return;
+  }
+
+  cv::Scalar mean, std;
+  cv::meanStdDev(_v_err, mean, std);
+  std::sort(_v_err.begin(), _v_err.end());
+
+  const auto nb_inliers = std::lower_bound(_v_err.begin(), _v_err.end(), 1.) - _v_err.begin();
+
+  std::cout << "\n" << _label << " reproj error (Mean / Std / Med) : " << mean[0] << " / " << std[0] << " / " << _v_err[_v_err.size() / 2]
+            << "  (" << nb_inliers << " out of " << _v_err.size() << " corners below 1 px)\n";
+}
+
+void
+printRejectedViews(const std::vector<CalibFrame>& _v_calib_frames)
+{
+  for (const auto& calib_frame : _v_calib_frames)
+  {
+    if (calib_frame.rmse_err > kMaxViewRmse)
+    {
+      std::cout << "\nBadly fitted view: " << calib_frame.m_img_name << " (RMSE: " << calib_frame.rmse_err << " px)";
+    }
+  }
+  std::cout << "\n";
+}
+
+} // namespace
 
 
 EZCalibrator::EZCalibrator(const std::string& _config_file_path)
@@ -50,7 +95,8 @@ EZCalibrator::runCalibration(Camera* _pcamera)
     else
     {
       ++nb_consec_bad_img;
-      for (int i=0; i < nb_consec_bad_img / 2; ++i)
+      // Stop on the last image, the outer loop then moves to end()
+      for (int i=0; i < nb_consec_bad_img / 2 && std::next(it) != set_ordered_images.end(); ++i)
       {
         ++it;
       }
@@ -58,9 +104,28 @@ EZCalibrator::runCalibration(Camera* _pcamera)
     }
   }
   
+  if (m_pcamera->m_v_calib_frames.empty())
+  {
+    throw std::runtime_error("No usable view of the calibration target in: " + m_pcamera->m_input_images_path);
+  }
+
   // Calibrate
   computeCalibration();
-  // refineCalibration();
+
+  // Calibrate again without the badly fitted views (e.g. wrong initial pose)
+  const auto& v_frames = m_pcamera->m_v_calib_frames;
+  const auto nb_good_views = std::count_if(v_frames.begin(), v_frames.end(),
+                                           [](const CalibFrame& _frame) { return _frame.rmse_err <= kMaxViewRmse; });
+
+  if (nb_good_views >= kMinRefineViews)
+  {
+    refineCalibration();
+  }
+  else
+  {
+    std::cout << "\nWARNING! Only " << nb_good_views << " views with a RMSE below " << kMaxViewRmse
+              << " px: calibration not refined and likely inaccurate!\n";
+  }
 
   // Leave Camera pointer
   m_pcamera = nullptr;
@@ -230,9 +295,6 @@ EZCalibrator::computeCalibration()
   std::vector<double> vopt_err;
   vopt_err.reserve(vini_err.size());
 
-  std::vector<double> vfinal_err;
-  vfinal_err.reserve(vini_err.size());
-
   for (auto& calib_frame : m_pcamera->m_v_calib_frames)
   {
     const std::vector<cv::Point2f>& v_corners_pts = calib_frame.m_v_corners_px;
@@ -256,11 +318,6 @@ EZCalibrator::computeCalibration()
 
       rmse_err += vopt_err.back() * vopt_err.back();
       ++nb_err;
-
-      if (vopt_err.back() < 1.)
-      {
-        vfinal_err.push_back(vopt_err.back());
-      }
     }
 
     if (nb_err > 0)
@@ -273,62 +330,11 @@ EZCalibrator::computeCalibration()
     }
   }
 
-  cv::Scalar vini_err_mean, vini_err_std;
-  cv::meanStdDev(vini_err, vini_err_mean, vini_err_std);
+  printErrorStats("Ini Obs", vini_err);
+  printErrorStats("Opt Obs", vopt_err);
+  printRejectedViews(m_pcamera->m_v_calib_frames);
 
-  cv::Scalar vopt_err_mean, vopt_err_std;
-  cv::meanStdDev(vopt_err, vopt_err_mean, vopt_err_std);
-
-  cv::Scalar vfinal_err_mean, vfinal_err_std;
-  cv::meanStdDev(vfinal_err, vfinal_err_mean, vfinal_err_std);
-
-  std::sort(vini_err.begin(), vini_err.end());
-  std::sort(vopt_err.begin(), vopt_err.end());
-  std::sort(vfinal_err.begin(), vfinal_err.end());
-
-  std::cout << "\n\nIni Obs reproj error (Mean / Std / Med) : " << vini_err_mean[0] << " / " << vini_err_std[0] << " / " << vini_err[vini_err.size() / 2] << "\n\n";;
-  std::cout << "Opt Obs reproj error (Mean / Std / Med) : " << vopt_err_mean[0] << " / " << vopt_err_std[0] << " / " << vopt_err[vopt_err.size() / 2] << "\n\n";
-  std::cout << "Final Obs reproj error (Mean / Std / Med) : " << vfinal_err_mean[0] << " / " << vfinal_err_std[0] << " / " << vfinal_err[vfinal_err.size() / 2] << "\n\n";
-
-  std::vector<const double*> v_params;
-  v_params.reserve(opt_focal_param.size()+opt_pp_param.size()+opt_dist_param.size());
-  
-  v_params.push_back(opt_focal_param.data());
-  v_params.push_back(opt_pp_param.data());
-  v_params.push_back(opt_dist_param.data());
-
-  ceres::Covariance::Options cov_options;
-  ceres::Covariance ceres_covariance(cov_options);
-  const bool cov_success = ceres_covariance.Compute(v_params, &problem);
-
-  if (cov_success)
-  {
-    std::vector<double> vcov_focal(opt_focal_param.size()*opt_focal_param.size());
-    std::vector<double> vcov_pp(opt_pp_param.size()*opt_pp_param.size());
-    std::vector<double> vcov_dist(opt_dist_param.size()*opt_dist_param.size());
-
-    ceres_covariance.GetCovarianceBlock(opt_focal_param.data(),opt_focal_param.data(),vcov_focal.data());
-    ceres_covariance.GetCovarianceBlock(opt_pp_param.data(),opt_pp_param.data(),vcov_pp.data());
-    ceres_covariance.GetCovarianceBlock(opt_dist_param.data(),opt_dist_param.data(),vcov_dist.data());
-
-    m_pcamera->m_pcalib_params->setFocalStd(vcov_focal);
-    m_pcamera->m_pcalib_params->setPPStd(vcov_pp);
-    m_pcamera->m_pdist_params->setDistParamsStd(vcov_dist);
-
-    const Eigen::Map<Eigen::MatrixXd> cov_focal_mat(vcov_focal.data(),opt_focal_param.size(),opt_focal_param.size());
-    const Eigen::Map<Eigen::Matrix2d> cov_pp_mat(vcov_pp.data());
-    const Eigen::Map<Eigen::MatrixXd> cov_dist_mat(vcov_dist.data(),opt_dist_param.size(),opt_dist_param.size());
-
-    // std::cout << "\n\nCovariance on focal : \n" << cov_focal_mat;
-    // std::cout << "\n\nCovariance on PP : \n" << cov_pp_mat;
-    // std::cout << "\n\nCovariance on dist : \n" << cov_dist_mat;
-    // std::cout << "\n\n";
-  }
-  else
-  {
-    std::cout << "\nCovariance Estimation Failed!\n";
-    std::cout << "The Jacobian is most likely rank deficient!\n\n";
-  }
+  estimateUncertainties(problem, summary, opt_focal_param, opt_pp_param, opt_dist_param);
 
   m_pcamera->m_pcalib_params->displayParamsWithStd();
   m_pcamera->m_pdist_params->displayParamsWithStd();
@@ -371,7 +377,7 @@ EZCalibrator::refineCalibration()
 
   for (auto& calib_frame : m_pcamera->m_v_calib_frames)
   {
-    if (calib_frame.rmse_err > 1.)
+    if (calib_frame.rmse_err > kMaxViewRmse)
     {
       continue;
     }
@@ -443,12 +449,9 @@ EZCalibrator::refineCalibration()
   std::vector<double> vopt_err;
   vopt_err.reserve(vini_err.size());
 
-  std::vector<double> vfinal_err;
-  vfinal_err.reserve(vini_err.size());
-
   for (auto& calib_frame : m_pcamera->m_v_calib_frames)
   {
-    if (calib_frame.rmse_err > 1.)
+    if (calib_frame.rmse_err > kMaxViewRmse)
     {
       continue;
     }
@@ -474,11 +477,6 @@ EZCalibrator::refineCalibration()
 
       rmse_err += vopt_err.back() * vopt_err.back();
       ++nb_err;
-
-      if (vopt_err.back() < 1.)
-      {
-        vfinal_err.push_back(vopt_err.back());
-      }
     }
 
     if (nb_err > 0)
@@ -491,62 +489,11 @@ EZCalibrator::refineCalibration()
     }
   }
 
-  cv::Scalar vini_err_mean, vini_err_std;
-  cv::meanStdDev(vini_err, vini_err_mean, vini_err_std);
+  printErrorStats("Ini Obs", vini_err);
+  printErrorStats("Opt Obs", vopt_err);
+  printRejectedViews(m_pcamera->m_v_calib_frames);
 
-  cv::Scalar vopt_err_mean, vopt_err_std;
-  cv::meanStdDev(vopt_err, vopt_err_mean, vopt_err_std);
-
-  cv::Scalar vfinal_err_mean, vfinal_err_std;
-  cv::meanStdDev(vfinal_err, vfinal_err_mean, vfinal_err_std);
-
-  std::sort(vini_err.begin(), vini_err.end());
-  std::sort(vopt_err.begin(), vopt_err.end());
-  std::sort(vfinal_err.begin(), vfinal_err.end());
-
-  std::cout << "\n\nIni Obs reproj error (Mean / Std / Med) : " << vini_err_mean[0] << " / " << vini_err_std[0] << " / " << vini_err[vini_err.size() / 2] << "\n\n";;
-  std::cout << "Opt Obs reproj error (Mean / Std / Med) : " << vopt_err_mean[0] << " / " << vopt_err_std[0] << " / " << vopt_err[vopt_err.size() / 2] << "\n\n";
-  std::cout << "Final Obs reproj error (Mean / Std / Med) : " << vfinal_err_mean[0] << " / " << vfinal_err_std[0] << " / " << vfinal_err[vfinal_err.size() / 2] << "\n\n";
-
-  std::vector<const double*> v_params;
-  v_params.reserve(opt_focal_param.size()+opt_pp_param.size()+opt_dist_param.size());
-  
-  v_params.push_back(opt_focal_param.data());
-  v_params.push_back(opt_pp_param.data());
-  v_params.push_back(opt_dist_param.data());
-
-  ceres::Covariance::Options cov_options;
-  ceres::Covariance ceres_covariance(cov_options);
-  const bool cov_success = ceres_covariance.Compute(v_params, &problem);
-
-  if (cov_success)
-  {
-    std::vector<double> vcov_focal(opt_focal_param.size()*opt_focal_param.size());
-    std::vector<double> vcov_pp(opt_pp_param.size()*opt_pp_param.size());
-    std::vector<double> vcov_dist(opt_dist_param.size()*opt_dist_param.size());
-
-    ceres_covariance.GetCovarianceBlock(opt_focal_param.data(),opt_focal_param.data(),vcov_focal.data());
-    ceres_covariance.GetCovarianceBlock(opt_pp_param.data(),opt_pp_param.data(),vcov_pp.data());
-    ceres_covariance.GetCovarianceBlock(opt_dist_param.data(),opt_dist_param.data(),vcov_dist.data());
-
-    m_pcamera->m_pcalib_params->setFocalStd(vcov_focal);
-    m_pcamera->m_pcalib_params->setPPStd(vcov_pp);
-    m_pcamera->m_pdist_params->setDistParamsStd(vcov_dist);
-
-    const Eigen::Map<Eigen::MatrixXd> cov_focal_mat(vcov_focal.data(),opt_focal_param.size(),opt_focal_param.size());
-    const Eigen::Map<Eigen::Matrix2d> cov_pp_mat(vcov_pp.data());
-    const Eigen::Map<Eigen::MatrixXd> cov_dist_mat(vcov_dist.data(),opt_dist_param.size(),opt_dist_param.size());
-
-    // std::cout << "\n\nCovariance on focal : \n" << cov_focal_mat;
-    // std::cout << "\n\nCovariance on PP : \n" << cov_pp_mat;
-    // std::cout << "\n\nCovariance on dist : \n" << cov_dist_mat;
-    // std::cout << "\n\n";
-  }
-  else
-  {
-    std::cout << "\nCovariance Estimation Failed!\n";
-    std::cout << "The Jacobian is most likely rank deficient!\n\n";
-  }
+  estimateUncertainties(problem, summary, opt_focal_param, opt_pp_param, opt_dist_param);
 
   m_pcamera->m_pcalib_params->displayParamsWithStd();
   m_pcamera->m_pdist_params->displayParamsWithStd();
@@ -554,6 +501,51 @@ EZCalibrator::refineCalibration()
   std::cout << "\n\nDone!\n\n";
 
   return;
+}
+
+void
+EZCalibrator::estimateUncertainties(
+  ceres::Problem& _problem,
+  const ceres::Solver::Summary& _summary,
+  const std::vector<double>& _focal_param,
+  const std::vector<double>& _pp_param,
+  const std::vector<double>& _dist_param
+)
+{
+  const int nb_dof = _summary.num_residuals_reduced - _summary.num_effective_parameters_reduced;
+
+  const std::vector<const double*> v_params = {_focal_param.data(), _pp_param.data(), _dist_param.data()};
+
+  ceres::Covariance::Options cov_options;
+  ceres::Covariance ceres_covariance(cov_options);
+
+  if (nb_dof <= 0 || !ceres_covariance.Compute(v_params, &_problem))
+  {
+    std::cout << "\nCovariance Estimation Failed!\n";
+    std::cout << "The Jacobian is most likely rank deficient!\n\n";
+    return;
+  }
+
+  // Ceres assumes residuals with unit variance (i.e. a corner noise of 1 px),
+  // so scale the covariance with the noise variance estimated from the residuals
+  const double noise_var = 2. * _summary.final_cost / static_cast<double>(nb_dof);
+
+  const auto get_scaled_cov = [&](const std::vector<double>& _param)
+  {
+    std::vector<double> vcov(_param.size()*_param.size());
+    ceres_covariance.GetCovarianceBlock(_param.data(), _param.data(), vcov.data());
+    for (auto& cov : vcov)
+    {
+      cov *= noise_var;
+    }
+    return vcov;
+  };
+
+  std::cout << "\nEstimated corner noise (std) : " << std::sqrt(noise_var) << " px\n";
+
+  m_pcamera->m_pcalib_params->setFocalStd(get_scaled_cov(_focal_param));
+  m_pcamera->m_pcalib_params->setPPStd(get_scaled_cov(_pp_param));
+  m_pcamera->m_pdist_params->setDistParamsStd(get_scaled_cov(_dist_param));
 }
 
 // Compute Tcw with P3P-RANSAC OpenCV Impl.
@@ -677,8 +669,8 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
 
     for (size_t j=0ul; j < cam0.m_v_calib_frames.size(); ++j)
     {
-      const auto& calib_frame0 = cam0.m_v_calib_frames[i];
-      if (calib_frame0.rmse_err > 1.)
+      const auto& calib_frame0 = cam0.m_v_calib_frames[j];
+      if (calib_frame0.rmse_err > kMaxViewRmse)
       {
         continue;
       }
@@ -686,6 +678,11 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
       for (size_t k=0ul; k < camj.m_v_calib_frames.size(); ++k)
       {
         const auto& calib_framej = camj.m_v_calib_frames[k];
+        if (calib_framej.rmse_err > kMaxViewRmse)
+        {
+          continue;
+        }
+
         if (calib_frame0.m_img_name == calib_framej.m_img_name)
         {
           ++nb_good_pairs;
@@ -702,6 +699,12 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
           break;
         }
       }
+    }
+
+    if (tab_Tcic0_v_coefs[0].empty())
+    {
+      throw std::runtime_error("No usable image pair between cam0 and cam" + std::to_string(i)
+                               + " (images taken simultaneously must have the same name)");
     }
 
     const size_t med_idx = tab_Tcic0_v_coefs[0].size() / 2ul;
@@ -735,7 +738,7 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
       cam0_tgt_coords.push_back(calib_frame0.m_T_world_2_cam * tgt_coord);
     }
 
-    if (calib_frame0.rmse_err > 1.)
+    if (calib_frame0.rmse_err > kMaxViewRmse)
     {
       continue;
     }
@@ -746,7 +749,7 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
 
       for (const auto& calib_framej : camj.m_v_calib_frames)
       {
-        if (calib_framej.rmse_err > 1.)
+        if (calib_framej.rmse_err > kMaxViewRmse)
         {
           continue;
         }

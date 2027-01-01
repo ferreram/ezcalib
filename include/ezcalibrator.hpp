@@ -22,6 +22,12 @@ private:
   void computeCalibration();
   void refineCalibration();
 
+  void estimateUncertainties(ceres::Problem& _problem,
+                             const ceres::Solver::Summary& _summary,
+                             const std::vector<double>& _focal_param,
+                             const std::vector<double>& _pp_param,
+                             const std::vector<double>& _dist_param);
+
   void setupCalibrationProblem(const std::string& _config_file_path);
 
   bool computeP3PRansac(const std::vector<cv::Point2f>& _v_px_obs,

@@ -1,0 +1,307 @@
+// Calibrates cameras from rendered chessboard images and compares the results to the ground truth.
+
+#include "ezcalibrator.hpp"
+
+#include <cstdlib>
+#include <experimental/filesystem>
+#include <fstream>
+#include <functional>
+#include <random>
+#include <set>
+
+#include <opencv2/calib3d.hpp>
+#include <opencv2/imgcodecs.hpp>
+
+namespace fs = std::experimental::filesystem;
+
+static int nb_failures = 0;
+
+static void
+check(const bool _ok, const std::string& _what)
+{
+  std::cerr << (_ok ? "[ OK ] " : "[FAIL] ") << _what << "\n";
+  nb_failures += !_ok;
+}
+
+static void
+checkNear(const double _val, const double _ref, const double _tol, const std::string& _what)
+{
+  check(std::abs(_val - _ref) <= _tol, _what + ": " + std::to_string(_val) + " (expected " + std::to_string(_ref) + " +/- " + std::to_string(_tol) + ")");
+}
+
+static void
+checkThrows(const std::function<void()>& _f, const std::string& _what)
+{
+  bool thrown = false;
+  try
+  {
+    _f();
+  }
+  catch (const std::runtime_error&)
+  {
+    thrown = true;
+  }
+  check(thrown, _what);
+}
+
+// Chessboard seen by the tests: 7 x 12 squares of 5 cm
+static const int    kRows = 7, kCols = 12;
+static const double kSquare = 0.05;
+
+struct TrueCam
+{
+  cv::Size            size;
+  double              f, cx, cy;
+  std::vector<double> dist; // k1, k2, p1, p2 or k1, k2, k3, k4 for the fisheye
+  bool                fisheye;
+};
+
+// Viewing ray (z = 1) of every subpixel, computed with OpenCV to be independent from EZCalib's models
+static const int kSub = 2;
+
+static std::vector<cv::Point2d>
+computeRays(const TrueCam& _cam)
+{
+  std::vector<cv::Point2d> v_px, v_rays;
+  for (int v = 0; v < _cam.size.height * kSub; ++v)
+    for (int u = 0; u < _cam.size.width * kSub; ++u)
+      v_px.emplace_back((u + 0.5) / kSub - 0.5, (v + 0.5) / kSub - 0.5);
+
+  const cv::Matx33d K(_cam.f, 0., _cam.cx, 0., _cam.f, _cam.cy, 0., 0., 1.);
+  if (_cam.fisheye)
+    cv::fisheye::undistortPoints(v_px, v_rays, K, _cam.dist);
+  else
+    cv::undistortPoints(v_px, v_rays, K, _cam.dist, cv::noArray(), cv::noArray(), cv::TermCriteria(cv::TermCriteria::COUNT, 30, 0.));
+  return v_rays;
+}
+
+static cv::Mat
+render(const TrueCam& _cam, const std::vector<cv::Point2d>& _v_rays, const Sophus::SE3d& _T_board_2_cam, cv::RNG& _rng)
+{
+  const Eigen::Matrix3d R = _T_board_2_cam.rotationMatrix();
+  const Eigen::Vector3d t = _T_board_2_cam.translation();
+
+  cv::Mat big(_cam.size * kSub, CV_32F);
+  for (int i = 0; i < big.rows * big.cols; ++i)
+  {
+    const Eigen::Vector3d ray(_v_rays[i].x, _v_rays[i].y, 1.);
+    const Eigen::Vector3d pt = R.transpose() * (ray * (R.col(2).dot(t) / R.col(2).dot(ray)) - t);
+
+    const double x = pt[0] / kSquare, y = pt[1] / kSquare;
+    float        col = 130.f;
+    if (x > 0. && y > 0. && x < kCols && y < kRows)
+      col = (static_cast<int>(x) + static_cast<int>(y)) % 2 ? 235.f : 20.f;
+    else if (x > -1. && y > -1. && x < kCols + 1 && y < kRows + 1)
+      col = 235.f;
+    big.at<float>(i) = col;
+  }
+
+  cv::Mat img, noise(_cam.size, CV_32F);
+  cv::resize(big, img, _cam.size, 0., 0., cv::INTER_AREA);
+  cv::GaussianBlur(img, img, cv::Size(), 0.7);
+  _rng.fill(noise, cv::RNG::NORMAL, 0., 2.);
+  img += noise;
+  img.convertTo(img, CV_8U);
+  return img;
+}
+
+static std::vector<Sophus::SE3d>
+makePoses(const int _nb, const double _min_z, const double _max_z, const double _spread)
+{
+  std::mt19937                           gen(1);
+  std::uniform_real_distribution<double> uni(-1., 1.);
+  std::vector<Sophus::SE3d>              v_poses;
+  for (int i = 0; i < _nb; ++i)
+  {
+    const double       rx = 0.6 * uni(gen), ry = 0.6 * uni(gen), rz = 0.25 * uni(gen);
+    const double       z = 0.5 * (_min_z + _max_z) + 0.5 * (_max_z - _min_z) * uni(gen);
+    const double       x = _spread * z * uni(gen), y = 0.6 * _spread * z * uni(gen);
+    const Sophus::SO3d R = Sophus::SO3d::rotX(rx) * Sophus::SO3d::rotY(ry) * Sophus::SO3d::rotZ(rz);
+    v_poses.emplace_back(R, Eigen::Vector3d(x, y, z) - R * Eigen::Vector3d(0.5 * kCols * kSquare, 0.5 * kRows * kSquare, 0.));
+  }
+  return v_poses;
+}
+
+static std::string
+imgName(const int _i)
+{
+  return cv::format("im%03d.png", _i);
+}
+
+static void
+renderAll(const TrueCam& _cam, const Sophus::SE3d& _T_cam0_2_cam, const std::vector<Sophus::SE3d>& _v_poses, const fs::path& _dir)
+{
+  fs::create_directories(_dir);
+  cv::RNG    rng(7);
+  const auto v_rays = computeRays(_cam);
+  for (size_t i = 0; i < _v_poses.size(); ++i)
+    cv::imwrite((_dir / imgName(i)).string(), render(_cam, v_rays, _T_cam0_2_cam * _v_poses[i], rng));
+}
+
+static void
+checkCamera(const Camera& _cam, const TrueCam& _ref, const double _tol, const std::string& _name)
+{
+  const auto& K = *_cam.m_pcalib_params;
+  checkNear(K.m_fx, _ref.f, _tol, _name + " focal");
+  checkNear(K.m_cx, _ref.cx, 2. * _tol, _name + " cx");
+  checkNear(K.m_cy, _ref.cy, 2. * _tol, _name + " cy");
+
+  // The corner noise is well below 0.1 px: the std must reflect it
+  check(K.m_fx_std > 0. && K.m_fx_std < 0.5, _name + " focal std: " + std::to_string(K.m_fx_std));
+
+  const auto v_std = _cam.m_pdist_params->getDistParamsStd();
+  check(v_std.size() == _ref.dist.size(), _name + " has one std per distortion coef");
+  check(*std::min_element(v_std.begin(), v_std.end()) > 0., _name + " distortion std are set");
+
+  // Compare the projections rather than the coefs, which are correlated
+  double max_err = 0.;
+  for (double x = -0.6; x <= 0.6; x += 0.1)
+  {
+    std::vector<cv::Point2d> v_ref;
+    const cv::Matx33d        K_ref(_ref.f, 0., _ref.cx, 0., _ref.f, _ref.cy, 0., 0., 1.);
+    const cv::Vec3d          zero(0., 0., 0.);
+    const double             y = 0.5 * x;
+    if (_ref.fisheye)
+      cv::fisheye::projectPoints(std::vector<cv::Point3d>{{x, y, 1.}}, v_ref, zero, zero, K_ref, _ref.dist);
+    else
+      cv::projectPoints(std::vector<cv::Point3d>{{x, y, 1.}}, zero, zero, K_ref, _ref.dist, v_ref);
+    const Eigen::Vector2d px = K.projCamToImage(_cam.m_pdist_params->distortCamPoint(x, y));
+    max_err = std::max(max_err, (px - Eigen::Vector2d(v_ref[0].x, v_ref[0].y)).norm());
+  }
+  checkNear(max_err, 0., 2. * _tol, _name + " max projection error (px)");
+}
+
+static void
+testModels()
+{
+  RadTan4DistParam      radtan(-0.28, 0.07, 0.0005, -0.0003, true);
+  const KB4DistParam    kb(-0.02, 0.004, -0.002, 0.0003, true);
+  const Eigen::Vector2d pt(0.7, 0.2);
+  check((radtan.undistortCamPoint(radtan.distortCamPoint(pt)) - pt).norm() < 1e-9, "radtan4 undistortion inverts the distortion");
+  check((kb.undistortCamPoint(kb.distortCamPoint(pt)) - pt).norm() < 1e-9, "kannalabrandt undistortion inverts the distortion");
+  check(kb.distortCamPoint(0., 0.).norm() == 0., "kannalabrandt is defined at the image center");
+  check(kb.undistortCamPoint(0., 0.).norm() < 1e-12, "kannalabrandt undistortion is defined at the image center");
+
+  // Cost function at the image center: residuals and jacobians must be finite
+  std::unique_ptr<ceres::CostFunction> cost(kb.createCeresCostFunction(320., 240., Eigen::Vector3d(0., 0., 1.)));
+  const double        f = 300., pp[2] = {320., 240.}, dist[4] = {0., 0., 0., 0.};
+  const Sophus::SE3d  T;
+  const double*       params[4] = {&f, pp, dist, T.data()};
+  double              res[2], jf[2], jpp[4], jd[8], jT[14];
+  double*             jacs[4] = {jf, jpp, jd, jT};
+  cost->Evaluate(params, res, jacs);
+  bool finite = std::isfinite(res[0]) && std::isfinite(res[1]);
+  for (const double j : jT)
+    finite &= std::isfinite(j);
+  check(finite, "kannalabrandt cost function is finite at the image center");
+
+  const IntrinsicsParam small(640., 480., 500., 320., 240.), large(1280., 960., 500., 640., 480.);
+  check(!small.isPointInImage(1000.f, 700.f) && large.isPointInImage(1000.f, 700.f), "each camera uses its own image size");
+}
+
+static void
+testStereo(const fs::path& _dir, const std::string& _config)
+{
+  const TrueCam      cam0{{800, 500}, 440., 408., 244., {-0.28, 0.07, 0.0005, -0.0003}, false};
+  const TrueCam      cam1{{1000, 640}, 550., 494., 325., {-0.27, 0.065, -0.0004, 0.0002}, false};
+  const Sophus::SE3d T_cam0_2_cam1(Sophus::SO3d::exp(Eigen::Vector3d(-0.017, 0.052, 0.009)), Eigen::Vector3d(-0.12, 0.002, 0.004));
+
+  const auto v_poses = makePoses(20, 0.5, 0.9, 0.25);
+  renderAll(cam0, Sophus::SE3d(), v_poses, _dir / "cam0");
+  renderAll(cam1, T_cam0_2_cam1, v_poses, _dir / "cam1");
+
+  // A view that is missing in cam1, and a sequence that ends with two images without target
+  fs::remove(_dir / "cam1" / imgName(1));
+  for (const int i : {90, 91})
+    cv::imwrite((_dir / "cam0" / imgName(i)).string(), cv::Mat(cam0.size, CV_8U, cv::Scalar(130)));
+
+  std::vector<Camera> v_cams;
+  v_cams.emplace_back((_dir / "cam0").string(), true, "radtan4", 70.);
+  v_cams.emplace_back((_dir / "cam1").string(), true, "radtan4", 70.);
+
+  EZCalibrator calibrator(_config);
+  for (auto& cam : v_cams)
+    calibrator.runCalibration(&cam);
+  calibrator.runMultiCameraCalib(v_cams);
+
+  checkCamera(v_cams[0], cam0, 0.6, "cam0");
+  checkCamera(v_cams[1], cam1, 0.6, "cam1");
+
+  for (const auto& cam : v_cams)
+  {
+    std::set<std::string> names;
+    for (const auto& frame : cam.m_v_calib_frames)
+      names.insert(frame.m_img_name);
+    check(names.size() == cam.m_v_calib_frames.size() && names.size() >= 15ul, "every view is used once (" + std::to_string(names.size()) + " views)");
+  }
+
+  const Sophus::SE3d err = v_cams[1].m_T_cam0_2_cam * T_cam0_2_cam1.inverse();
+  checkNear(err.translation().norm() * 1000., 0., 1., "stereo translation error (mm)");
+  checkNear(err.so3().log().norm() * 180. / M_PI, 0., 0.1, "stereo rotation error (deg)");
+
+  // Without any common image name, there is no pair to calibrate from
+  for (auto& frame : v_cams[1].m_v_calib_frames)
+    frame.m_img_name += "_other";
+  checkThrows([&] { calibrator.runMultiCameraCalib(v_cams); }, "cameras without common images are rejected");
+}
+
+static void
+testFisheye(const fs::path& _dir, const std::string& _config)
+{
+  const TrueCam cam{{800, 800}, 270., 404., 395., {-0.02, 0.004, -0.002, 0.0003}, true};
+  renderAll(cam, Sophus::SE3d(), makePoses(20, 0.25, 0.45, 0.5), _dir / "fisheye");
+
+  Camera       ezcam((_dir / "fisheye").string(), true, "kannalabrandt", 110.);
+  EZCalibrator calibrator(_config);
+  calibrator.runCalibration(&ezcam);
+  checkCamera(ezcam, cam, 0.5, "fisheye");
+}
+
+static void
+testBadInputs(const fs::path& _dir, const std::string& _config)
+{
+  fs::create_directories(_dir / "empty");
+  fs::create_directories(_dir / "no_target");
+  for (int i = 0; i < 4; ++i)
+    cv::imwrite((_dir / "no_target" / imgName(i)).string(), cv::Mat(480, 640, CV_8U, cv::Scalar(130)));
+
+  EZCalibrator calibrator(_config);
+  for (const std::string name : {"empty", "no_target"})
+  {
+    Camera cam((_dir / name).string(), true, "radtan4", 70.);
+    checkThrows([&] { calibrator.runCalibration(&cam); }, "folder rejected: " + name);
+  }
+  for (const double fov : {0., 180., 190.})
+    checkThrows([&] { Camera((_dir / "empty").string(), true, "kannalabrandt", fov); }, "prior_fov rejected: " + std::to_string(fov));
+}
+
+int
+main()
+{
+  char tmpl[] = "/tmp/ezcalib_test_XXXXXX";
+  if (mkdtemp(tmpl) == nullptr)
+  {
+    std::cerr << "Failed to create a temporary folder\n";
+    return 1;
+  }
+  const fs::path    dir(tmpl);
+  const std::string config = (dir / "config.yaml").string();
+  std::ofstream(config) << "%YAML 1.0\n---\ntarget_type: \"chessboard\"\ntarget_nb_rows: " << kRows << "\ntarget_nb_cols: " << kCols
+                        << "\nsquare_size: " << kSquare << "\ndebug: 0\n";
+
+  try
+  {
+    testModels();
+    testBadInputs(dir, config);
+    testStereo(dir, config);
+    testFisheye(dir, config);
+  }
+  catch (const std::exception& e)
+  {
+    check(false, std::string("unexpected exception: ") + e.what());
+  }
+
+  fs::remove_all(dir);
+  std::cerr << "\n" << nb_failures << " failure(s)\n";
+  return nb_failures == 0 ? 0 : 1;
+}

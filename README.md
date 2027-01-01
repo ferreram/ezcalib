@@ -88,6 +88,8 @@ $ cmake ..
 $ make -j$(nproc)
 ```
 
+To check the build, run `ctest --output-on-failure` from the build folder. It calibrates synthetic images with a known ground truth.
+
 ---
 
 ## To come
