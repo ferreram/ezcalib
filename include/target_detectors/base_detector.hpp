@@ -9,6 +9,8 @@
 
 #include <Eigen/Core>
 
+#include "target_blur.hpp"
+
 class CalibDetector
 {
 public:
@@ -24,6 +26,9 @@ public:
   virtual bool detectTarget(const cv::Mat& _img, std::vector<cv::Point2f>& _v_corners_pts) = 0;
 
   virtual const std::vector<Eigen::Vector3d>& getTargetCoords() const = 0;
+
+  // Edges of the target used to measure its blur in the images
+  virtual std::vector<TargetEdge> getTargetEdges() const = 0;
 
   virtual void displayInfo() const = 0;
 

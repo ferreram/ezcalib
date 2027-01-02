@@ -30,6 +30,13 @@ constexpr double kOutlierErr = 1.;
 // Minimum number of well fitted views required to refine the calibration
 constexpr int kMinRefineViews = 3;
 
+// Minimum number of views to keep when the blurry ones are rejected
+constexpr size_t kMinSharpViews = 5ul;
+
+// The blur is relative to the edges of this quantile of the views of the camera: there can be many blurry ones, and the
+// very sharpest one is not representative
+constexpr double kSharpQuantile = 0.25;
+
 // Minimum number of image pairs to trust the transformation between two cameras
 constexpr size_t kMinPairs = 3ul;
 
@@ -243,8 +250,88 @@ EZCalibrator::runCalibration(Camera* _pcamera, const bool _skip_images /*= true*
       std::cout << "\nNo target detected!  Going to skip the next " << nb_consec_bad_img / 2 << " images for speed-up\n";
     }
   }
-  
+
+  const std::string blur_warning = rejectBlurryViews();
+
   calibrateViews(_pcamera);
+
+  // Added afterwards, as calibrateViews() clears the previous warnings
+  if (!blur_warning.empty())
+  {
+    _pcamera->addWarning(blur_warning);
+  }
+}
+
+std::string
+EZCalibrator::rejectBlurryViews()
+{
+  auto& v_frames = m_pcamera->m_v_calib_frames;
+
+  std::vector<double> v_spreads;
+  for (const auto& calib_frame : v_frames)
+  {
+    if (calib_frame.m_edge_spread >= 0.)
+    {
+      v_spreads.push_back(calib_frame.m_edge_spread);
+    }
+  }
+  if (v_spreads.empty())
+  {
+    return "";
+  }
+
+  std::sort(v_spreads.begin(), v_spreads.end());
+  const double ref_spread = v_spreads[static_cast<size_t>(kSharpQuantile * static_cast<double>(v_spreads.size() - 1ul))];
+
+  // The views whose blur is unknown are kept
+  const auto get_blur = [&](const CalibFrame& _frame) { return _frame.m_edge_spread < 0. ? 0. : computeMotionBlur(_frame.m_edge_spread, ref_spread); };
+
+  std::vector<double> v_blurs;
+  for (const auto& calib_frame : v_frames)
+  {
+    v_blurs.push_back(get_blur(calib_frame));
+  }
+  std::sort(v_blurs.begin(), v_blurs.end());
+
+  const size_t nb_sharp = std::upper_bound(v_blurs.begin(), v_blurs.end(), m_max_blur) - v_blurs.begin();
+  const size_t nb_min_views = std::min(kMinSharpViews, v_frames.size());
+  const double max_blur = nb_sharp < nb_min_views ? v_blurs[nb_min_views - 1ul] : m_max_blur;
+
+  std::cout << "\n\nBlur of the images, as the length of a motion (spread of the edges in the sharp images: " << ref_spread << " px)\n";
+
+  std::vector<CalibFrame> v_kept_frames;
+  for (const auto& calib_frame : v_frames)
+  {
+    const double blur = get_blur(calib_frame);
+    const bool is_kept = blur <= max_blur;
+
+    // The GUI reads the names of the rejected images from these lines
+    std::cout << (is_kept ? "Blur: " : "Too blurry: ") << calib_frame.m_img_name;
+    if (calib_frame.m_edge_spread < 0.)
+      std::cout << " (not measured)\n";
+    else
+      std::cout << " (" << blur << " px)\n";
+
+    if (is_kept)
+    {
+      v_kept_frames.push_back(calib_frame);
+    }
+  }
+
+  std::cout << "\nImages rejected because of their blur: " << v_frames.size() - v_kept_frames.size() << " out of " << v_frames.size()
+            << " (max_blur: " << m_max_blur << " px)\n";
+
+  v_frames = std::move(v_kept_frames);
+
+  if (nb_sharp >= nb_min_views)
+  {
+    return "";
+  }
+
+  std::ostringstream warning;
+  warning << "Only " << nb_sharp << " images with a blur below " << m_max_blur << " px: the " << v_frames.size()
+          << " sharpest ones are used, up to " << max_blur << " px. The calibration is likely inaccurate!";
+  return warning.str();
 }
 
 void
@@ -307,7 +394,12 @@ EZCalibrator::processImage(const cv::Mat& _in_img, const std::string &_img_name 
   
   if (success)
   {
-    addView(*m_pcamera, v_corners_pts, _img_name, _timestamp);
+    const bool is_added = addView(*m_pcamera, v_corners_pts, _img_name, _timestamp);
+
+    if (is_added && m_max_blur > 0.)
+    {
+      m_pcamera->m_v_calib_frames.back().m_edge_spread = measureEdgeSpread(_in_img, v_corners_pts, m_pcalib_detector->getTargetEdges());
+    }
   }
 
   return success;
@@ -1847,6 +1939,14 @@ EZCalibrator::setupCalibrationProblem(const std::string& _config_file_path)
   // Optional setting, only used with several cameras
   const cv::FileNode node_refine_intrinsics = fsSettings["refine_intrinsics"];
   m_refine_intrinsics = node_refine_intrinsics.empty() ? true : static_cast<int>(node_refine_intrinsics) != 0;
+
+  // Optional setting
+  const cv::FileNode node_max_blur = fsSettings["max_blur"];
+  m_max_blur = node_max_blur.empty() ? 0. : node_max_blur.real();
+  if (!(m_max_blur >= 0.))
+  {
+    throw std::runtime_error("max_blur must be positive, or 0 to use all the images, but is: " + std::to_string(m_max_blur));
+  }
 
   if (target_type == "aprilgrid")
   {

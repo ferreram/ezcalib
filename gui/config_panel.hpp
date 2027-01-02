@@ -59,5 +59,6 @@ private:
   QLineEdit* m_subpix_ratio;
   QWidget*   m_multi_form;
   QComboBox* m_refine_intrinsics;
+  QLineEdit* m_max_blur;
   QCheckBox* m_debug;
 };

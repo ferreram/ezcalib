@@ -22,4 +22,8 @@ tag_space: 0.3 # ratio of size of tags wrt. size of space between tags.
 adaptive_subpix_window: 1
 subpix_window_ratio: 0.6 # lower for smaller windows (above 0.7, the corners get shifted)
 
+# Maximum blur of the images (optional), as the length of a motion in pixels: the images above it are not used.
+# 0 (default) to use all the images, 3.5 is a good value to reject the ones that degrade the calibration.
+max_blur: 0
+
 debug: 0

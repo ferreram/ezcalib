@@ -95,7 +95,8 @@ target_link_libraries(ethz_apriltag2_lib
 add_library(ezcalib_core STATIC
               src/ezcalibrator.cpp
               src/calib_report.cpp
-              src/camera.cpp)
+              src/camera.cpp
+              src/target_blur.cpp)
 
 target_include_directories(ezcalib_core
   PUBLIC

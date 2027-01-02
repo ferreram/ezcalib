@@ -732,6 +732,8 @@ MainWindow::updateViewList()
         status = m_report_from_run ? m_runner.missingViewReason(cam->id, images[row]) : "Not used";
         if (status == "Skipped")
           tip = "EZCalib skips some images after the ones where the target is not found, for speed-up.";
+        else if (status == "Too blurry")
+          tip = "The blur is above the maximum of the config: see the log.";
       }
 
       m_view_list->setItem(row, kColName, new QTableWidgetItem(images[row]));

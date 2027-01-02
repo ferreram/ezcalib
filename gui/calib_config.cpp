@@ -110,6 +110,10 @@ CalibConfig::checkInputs() const
   {
     return "The window ratio must be above 0 and at most 1. Leave it empty to use the default value.";
   }
+  if (max_blur && !(*max_blur >= 0.))
+  {
+    return "The maximum blur must be positive. Leave it empty to use all the images.";
+  }
   return {};
 }
 
@@ -168,6 +172,11 @@ CalibConfig::save(const QString& _path) const
     text += "\n# With several cameras: 1 to refine the intrinsics and the distortion all together, 0 to keep the ones of each "
             "camera alone";
     text += "\nrefine_intrinsics: " + QString::number(*refine_intrinsics) + "\n";
+  }
+  if (max_blur)
+  {
+    text += "\n# The images with a higher blur (length of the motion, in pixels) are not used. 0 to use all of them";
+    text += "\nmax_blur: " + toText(*max_blur) + "\n";
   }
   text += "\ndebug: " + QString::number(debug) + "\n";
 
@@ -252,6 +261,9 @@ CalibConfig::load(const QString& _path)
     const cv::FileNode refine = file["refine_intrinsics"];
     if (!refine.empty())
       config.refine_intrinsics = static_cast<int>(refine) != 0;
+    const cv::FileNode blur = file["max_blur"];
+    if (!blur.empty())
+      config.max_blur = blur.real();
     config.debug = static_cast<int>(file["debug"]) != 0;
 
     return config;
