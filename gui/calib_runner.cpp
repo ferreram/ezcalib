@@ -7,6 +7,28 @@
 
 #include "calib_report.hpp"
 
+namespace
+{
+
+QString
+shellQuoted(QString _arg)
+{
+  return "'" + _arg.replace("'", "'\\''") + "'";
+}
+
+}  // namespace
+
+QString
+commandLine(const QString& _program, const QStringList& _args)
+{
+  QString command = shellQuoted(_program);
+  for (const auto& arg : _args)
+  {
+    command += " " + shellQuoted(arg);
+  }
+  return command;
+}
+
 CalibRunner::CalibRunner(QObject* _parent)
     : QObject(_parent)
 {

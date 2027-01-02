@@ -25,6 +25,9 @@ public:
   CalibConfig config() const;
   void        setConfig(const CalibConfig& _config);
 
+  // Uses these cameras instead of the current ones, and keeps the other parameters
+  void setImagesFolders(const QStringList& _folders);
+
 signals:
   void inputsChanged();  // The cameras or their image folders have changed
 

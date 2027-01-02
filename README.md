@@ -73,6 +73,28 @@ With a chessboard, use an even number of squares in one direction and an odd one
 
 The exit code of the program is 0 if everything was estimated, 2 if the results were written but without some of the cameras or transformations, and another value if nothing was written.
 
+### Images from ROS bags
+
+These scripts can also be run [from the GUI](#gui).
+
+Two scripts extract the images of ROS bags into one folder per camera, named so that EZCalib matches the images taken simultaneously: [extract_ros1_bag.py](scripts/extract_ros1_bag.py) for ROS1 (`.bag`) and [extract_ros2_bag.py](scripts/extract_ros2_bag.py) for ROS2 (sqlite3 or mcap). ROS does not need to be installed, only [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs the Python dependencies of the scripts at the first run:
+
+``` bash
+$ uv run scripts/extract_ros1_bag.py recording.bag  # lists the image topics
+$ uv run scripts/extract_ros1_bag.py recording.bag --topics /left/image_raw /right/image_raw --output images --rate 2
+```
+
+Both scripts have the same options. The images of the first topic are written in `images/cam0`, the ones of the second topic in `images/cam1`, and so on. The lines to copy into the config file are printed at the end.
+
+- `--rate 2` keeps about 2 images per second and per camera, preferably the ones that all the cameras have. Without it, all the images are extracted
+- `--sync-tolerance` is the maximum time between the images considered as simultaneous, 1 ms by default. The images are matched with the timestamps of their headers, so the frames dropped by a camera do not shift the other ones: the images without counterpart are still written, under a name of their own
+- `--overwrite` deletes the images of a previous extraction from the output folder first
+- `--bag-time` uses the time at which the messages were recorded instead. It is less accurate, and only meant for headers without valid timestamps
+
+The script prints the time offset between the images of cam0 and the ones of each other camera. If it is above the tolerance, the cameras are probably not synchronized: increasing the tolerance gives a wrong transformation between them, unless the target was still.
+
+`sensor_msgs/Image` (gray, color, Bayer and YUV 4:2:2) and `sensor_msgs/CompressedImage` topics are supported. 16-bit images are stretched to 8 bits.
+
 ### GUI
 
 ``` bash
@@ -85,6 +107,8 @@ The GUI edits the config, runs the calibration and displays its results:
 - coverage of the field of view
 - reprojection errors over the image, along x and y, and for each view
 - calibration parameters and their uncertainties
+
+Its `Images from ROS bags...` button runs the [scripts above](#images-from-ros-bags): choose the bags, check the topic of each camera, extract the images, and use them for the calibration. [uv](https://docs.astral.sh/uv/getting-started/installation/) must be installed.
 
 It does not calibrate by itself: it runs the `ezcalib` executable located in the same folder, so the results are the same as from the command line. For an output file `cam_calib.yaml`, the GUI also writes the config that was used to `cam_calib_config.yaml` and the detailed results to `cam_calib_report.json`. The exact command is shown at the top of the log.
 
@@ -139,6 +163,13 @@ $ docker run --rm --init --user $(id -u):$(id -g) -v "$PWD:$PWD" -w "$PWD" ezcal
 
 Only the current folder is visible from the container, under the same path: the absolute paths of the config file stay valid as long as they are inside this folder. If the images are elsewhere, add their folder with `-v /path/to/images:/path/to/images:ro`.
 
+The image also contains the scripts for the ROS bags:
+
+``` bash
+$ docker run --rm --init --user $(id -u):$(id -g) -v "$PWD:$PWD" -w "$PWD" --entrypoint uv ezcalib \
+    run --script /usr/local/share/ezcalib/scripts/extract_ros1_bag.py recording.bag
+```
+
 To run the GUI, on Linux with an X server:
 
 ``` bash
@@ -152,5 +183,5 @@ If the connection to the display is refused, run `xhost +local:` first. The disp
 
 ## To come
 
-* More images input (videos, rosbags, ...)
+* More images input (videos, ...)
 * Better multi-camera calibration

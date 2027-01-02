@@ -144,10 +144,14 @@ if(EZCALIB_BUILD_GUI)
                 gui/charts.cpp
                 gui/config_panel.cpp
                 gui/image_view.cpp
-                gui/main_window.cpp)
+                gui/main_window.cpp
+                gui/ros_bag_dialog.cpp)
   set_target_properties(ezcalib_gui_core PROPERTIES AUTOMOC ON)
   target_include_directories(ezcalib_gui_core PUBLIC ${PROJECT_SOURCE_DIR}/gui)
   target_link_libraries(ezcalib_gui_core PUBLIC ezcalib_core Qt${QT_VERSION_MAJOR}::Widgets)
+
+  # Scripts run by the GUI, when it is not installed
+  target_compile_definitions(ezcalib_gui_core PRIVATE EZCALIB_SCRIPTS_DIR="${PROJECT_SOURCE_DIR}/scripts")
 
   # The calibration is run by the CLI executable, which must be next to the GUI
   add_dependencies(ezcalib_gui_core ${PROJECT_NAME})
@@ -164,6 +168,8 @@ if(EZCALIB_BUILD_GUI)
       INSTALL_RPATH_USE_LINK_PATH FALSE
   )
   install(TARGETS ezcalib_gui DESTINATION ${CMAKE_INSTALL_PREFIX}/bin)
+  install(DIRECTORY scripts/ DESTINATION ${CMAKE_INSTALL_PREFIX}/share/ezcalib/scripts
+          USE_SOURCE_PERMISSIONS FILES_MATCHING PATTERN "*.py")
 endif()
 
 ###########
@@ -181,6 +187,17 @@ if(BUILD_TESTING)
     target_link_libraries(test_gui PRIVATE ezcalib_gui_core)
     add_test(NAME gui_matches_cli COMMAND test_gui)
     set_tests_properties(gui_matches_cli PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    find_program(UV_EXECUTABLE uv)
+    if(UV_EXECUTABLE)
+      add_executable(test_gui_ros_bags tests/test_gui_ros_bags.cpp)
+      target_link_libraries(test_gui_ros_bags PRIVATE ezcalib_gui_core)
+      add_test(NAME gui_ros_bags
+               COMMAND test_gui_ros_bags ${UV_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/make_test_bags.py)
+      set_tests_properties(gui_ros_bags PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    else()
+      message(STATUS "uv not found: the extraction of the images of ROS bags will not be tested")
+    endif()
   endif()
 endif()
 

@@ -34,6 +34,7 @@
 #include "charts.hpp"
 #include "config_panel.hpp"
 #include "image_view.hpp"
+#include "ros_bag_dialog.hpp"
 
 namespace
 {
@@ -97,12 +98,6 @@ distCoefNames(const std::string& _model)
   return {"k1", "k2", "k3", "k4"};
 }
 
-QString
-shellQuoted(QString _arg)
-{
-  return "'" + _arg.replace("'", "'\\''") + "'";
-}
-
 }  // namespace
 
 MainWindow::MainWindow(QWidget* _parent)
@@ -161,6 +156,11 @@ MainWindow::makeSetupPanel()
   m_form            = new QWidget;
   auto* form_layout = new QVBoxLayout(m_form);
   form_layout->setContentsMargins(0, 0, 0, 0);
+
+  auto* ros_bags = new QPushButton("Images from ROS bags...");
+  ros_bags->setToolTip("Extract the images of each camera from ROS1 or ROS2 bags");
+  form_layout->addWidget(ros_bags);
+  connect(ros_bags, &QPushButton::clicked, this, [this] { rosBagDialog()->open(); });
 
   m_config_panel = new ConfigPanel;
   auto* scroll   = new QScrollArea;
@@ -417,6 +417,21 @@ MainWindow::setOutputPath(const QString& _path)
   m_output_path->setText(_path);
 }
 
+RosBagDialog*
+MainWindow::rosBagDialog()
+{
+  // Kept once closed, to change the options and extract the images again
+  if (m_ros_bag_dialog == nullptr)
+  {
+    m_ros_bag_dialog = new RosBagDialog(this);
+    connect(m_ros_bag_dialog, &RosBagDialog::imagesAccepted, this, [this](const QStringList& _folders) {
+      m_config_panel->setImagesFolders(_folders);
+      m_status->setText("Images loaded. Check the parameters, then run the calibration.");
+    });
+  }
+  return m_ros_bag_dialog;
+}
+
 QString
 MainWindow::calibPath() const
 {
@@ -510,13 +525,8 @@ MainWindow::startCalibration()
     v_images.push_back(listImages(cam.images_folder));
   }
 
-  const QStringList args    = CalibRunner::arguments(configPath(), calibPath(), reportPath());
-  QString           command = shellQuoted(CalibRunner::executablePath());
-  for (const auto& arg : args)
-  {
-    command += " " + shellQuoted(arg);
-  }
-  m_log->setPlainText("$ " + command + "\n");
+  const QStringList args = CalibRunner::arguments(configPath(), calibPath(), reportPath());
+  m_log->setPlainText("$ " + commandLine(CalibRunner::executablePath(), args) + "\n");
 
   m_form->setEnabled(false);
   m_run->setEnabled(false);

@@ -298,3 +298,17 @@ ConfigPanel::setConfig(const CalibConfig& _config)
   updateTargetForm();
   emit inputsChanged();
 }
+
+void
+ConfigPanel::setImagesFolders(const QStringList& _folders)
+{
+  CalibConfig new_config = config();
+  // The cameras of a rig are often identical
+  const CalibConfig::CameraConfig last_cam = new_config.v_cameras.back();
+  new_config.v_cameras.resize(_folders.size(), last_cam);
+  for (int i = 0; i < _folders.size(); ++i)
+  {
+    new_config.v_cameras[i].images_folder = _folders[i];
+  }
+  setConfig(new_config);
+}

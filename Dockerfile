@@ -55,10 +55,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libopencv-imgcodecs406t64 \
       libopencv-imgproc406t64 \
       libqt5widgets5t64 \
+      python3 \
     && rm -rf /var/lib/apt/lists/*
 
 # The GUI runs the ezcalib executable located in its own folder
 COPY --from=build /ezcalib/build/ezcalib /ezcalib/build/ezcalib_gui /usr/local/bin/
+
+# Scripts for the ROS bags. Their Python packages are installed now rather than in each new container,
+# in a cache that any user can write, as required by uv
+COPY --from=ghcr.io/astral-sh/uv:0.11.32 /uv /usr/local/bin/
+COPY scripts /usr/local/share/ezcalib/scripts
+ENV UV_CACHE_DIR=/opt/uv_cache UV_PYTHON_DOWNLOADS=never
+RUN uv run --script /usr/local/share/ezcalib/scripts/extract_ros1_bag.py --help \
+    && uv run --script /usr/local/share/ezcalib/scripts/extract_ros2_bag.py --help \
+    && chmod -R a+rwX "$UV_CACHE_DIR"
 
 # The X server of the host can not access the shared memory of the container
 ENV QT_X11_NO_MITSHM=1
