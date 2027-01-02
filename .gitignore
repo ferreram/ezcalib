@@ -4,3 +4,4 @@
 thirdparty/ceres*
 thirdparty/Sophus*
 thirdparty/PoseLib*
+__pycache__/

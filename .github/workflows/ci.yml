@@ -140,6 +140,27 @@ jobs:
     #     path: install/bin/ezcalib
     #     retention-days: 7
 
+  rosbag_scripts:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Install Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python }}
+
+    - name: Test
+      run: |
+        pip install -r scripts/requirements.txt
+        python tests/test_rosbag_scripts.py
+
   docker:
     runs-on: ubuntu-24.04
 

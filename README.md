@@ -73,6 +73,27 @@ With a chessboard, use an even number of squares in one direction and an odd one
 
 The exit code of the program is 0 if everything was estimated, 2 if the results were written but without some of the cameras or transformations, and another value if nothing was written.
 
+### Images from ROS bags
+
+Two scripts extract the images of ROS bags into one folder per camera, named so that EZCalib matches the images taken simultaneously: [extract_ros1_bag.py](scripts/extract_ros1_bag.py) for ROS1 (`.bag`) and [extract_ros2_bag.py](scripts/extract_ros2_bag.py) for ROS2 (sqlite3 or mcap). ROS does not need to be installed, only Python 3.10 or higher:
+
+``` bash
+$ python3 -m venv ~/ezcalib_venv && source ~/ezcalib_venv/bin/activate
+$ pip install -r scripts/requirements.txt
+$ python scripts/extract_ros1_bag.py recording.bag  # lists the image topics
+$ python scripts/extract_ros1_bag.py recording.bag --topics /left/image_raw /right/image_raw --output images --rate 2
+```
+
+Both scripts have the same options. The images of the first topic are written in `images/cam0`, the ones of the second topic in `images/cam1`, and so on. The lines to copy into the config file are printed at the end.
+
+- `--rate 2` keeps about 2 images per second and per camera, preferably the ones that all the cameras have. Without it, all the images are extracted
+- `--sync-tolerance` is the maximum time between the images considered as simultaneous, 1 ms by default. The images are matched with the timestamps of their headers, so the frames dropped by a camera do not shift the other ones: the images without counterpart are still written, under a name of their own
+- `--bag-time` uses the time at which the messages were recorded instead. It is less accurate, and only meant for headers without valid timestamps
+
+The script prints the time offset between the images of cam0 and the ones of each other camera. If it is above the tolerance, the cameras are probably not synchronized: increasing the tolerance gives a wrong transformation between them, unless the target was still.
+
+`sensor_msgs/Image` (gray, color, Bayer and YUV 4:2:2) and `sensor_msgs/CompressedImage` topics are supported. 16-bit images are stretched to 8 bits.
+
 ### GUI
 
 ``` bash
@@ -152,5 +173,5 @@ If the connection to the display is refused, run `xhost +local:` first. The disp
 
 ## To come
 
-* More images input (videos, rosbags, ...)
+* More images input (videos, ...)
 * Better multi-camera calibration
