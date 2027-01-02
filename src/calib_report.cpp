@@ -40,7 +40,7 @@ makeCalibReport(const std::vector<Camera>& _v_cameras, const std::vector<Eigen::
         for (int c = 0; c < 4; ++c)
           cam_report.v_T_cam0_2_cam.push_back(T_cam0_2_cam(r, c));
     }
-    if (cam.m_is_registered && cam.m_trans_std.minCoeff() > 0.)
+    if (cam.m_is_registered && cam.hasTransformationStd())
     {
       cam_report.v_trans_std.assign(cam.m_trans_std.data(), cam.m_trans_std.data() + 3);
       cam_report.v_rot_std_deg.assign(cam.m_rot_std_deg.data(), cam.m_rot_std_deg.data() + 3);

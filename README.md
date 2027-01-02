@@ -19,7 +19,7 @@ Multi-camera calibration (stereo and N-cameras):
 
 * All cameras are registered with respect to cam0
 * Each camera must see the target at the same time as cam0 in several images, or as another camera that is linked to cam0 in this way
-* The intrinsics, the transformations between the cameras and the poses of the target are optimized together in the end
+* The intrinsics, the transformations between the cameras and the poses of the target are optimized together in the end. The cameras whose images do not match, e.g. because they are not synchronized, keep their own calibration and get a warning
 * A camera that can not be calibrated, or registered with respect to cam0, is left out with a warning: the results of the other ones are still written
 
 ---

@@ -94,7 +94,8 @@ public:
   bool m_is_registered = false;
   Sophus::SE3d m_T_cam0_2_cam;
 
-  // Along / around the axes of this camera. Zero if they could not be estimated.
+  // Along / around the axes of this camera. Zero if they could not be estimated, or if the transformation is unreliable.
+  bool hasTransformationStd() const { return m_trans_std.minCoeff() > 0. && m_rot_std_deg.minCoeff() > 0.; }
   Eigen::Vector3d m_trans_std = Eigen::Vector3d::Zero();
   Eigen::Vector3d m_rot_std_deg = Eigen::Vector3d::Zero();
 

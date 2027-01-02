@@ -33,8 +33,16 @@ constexpr int kMinRefineViews = 3;
 // Minimum number of image pairs to trust the transformation between two cameras
 constexpr size_t kMinPairs = 3ul;
 
-// Maximum error (median, in pixels) of the image pairs for the first joint optimization of the cameras
+// Maximum error (median, in pixels) of the image pairs when the calibration of each camera alone is not accurate enough
 constexpr double kMaxIniPairErr = 10.;
+
+// An image pair matches if its error is at most this number of times the error of the views of each camera, which does
+// not depend on the synchronization. The limit is lower for the median of the pairs, as it varies less.
+constexpr double kMaxPairErrRatio = 3.;
+constexpr double kMaxMedPairErrRatio = 2.;
+
+// Errors of the views (in pixels) below this threshold are not considered as more accurate
+constexpr double kMinViewErr = 0.1;
 
 // Options shared by the estimators of the initial poses
 poselib::AbsolutePoseOptions
@@ -163,180 +171,6 @@ computeNoiseVariance(std::vector<double> _v_err, const int _nb_params)
 
   const int nb_dof = 2 * nb_inliers - _nb_params;
   return nb_dof > 0 ? sum_sq_err / static_cast<double>(nb_dof) : -1.;
-}
-
-// Covariance of some parameters of a problem, for a corner noise of 1 px. All the other parameters must be poses
-// of the target, each residual depending on one of them at most.
-//
-// This gives the same result as ceres::Covariance, which wrongly detects rank deficient problems when there are
-// hundreds of views, because of the different scales of the parameters.
-class ParamsCovariance
-{
-public:
-  // Returns false if some parameters are not constrained
-  bool
-  compute(ceres::Problem& _problem, const std::vector<const double*>& _v_params)
-  {
-    // The requested parameters come first, followed by the poses
-    std::vector<double*> v_all_blocks, v_blocks, v_poses;
-    _problem.GetParameterBlocks(&v_all_blocks);
-    for (double* pblock : v_all_blocks)
-    {
-      if (std::find(_v_params.begin(), _v_params.end(), pblock) != _v_params.end())
-      {
-        v_blocks.push_back(pblock);
-      }
-      else if (!_problem.IsParameterBlockConstant(pblock))
-      {
-        v_poses.push_back(pblock);
-      }
-    }
-
-    int nb_params = 0;
-    m_map_offsets.clear();
-    for (const double* pblock : v_blocks)
-    {
-      m_map_offsets[pblock] = nb_params;
-      nb_params += getTangentSize(_problem, pblock);
-    }
-
-    ceres::Problem::EvaluateOptions options;
-    options.parameter_blocks = v_blocks;
-    options.parameter_blocks.insert(options.parameter_blocks.end(), v_poses.begin(), v_poses.end());
-
-    ceres::CRSMatrix jac;
-    if (!_problem.Evaluate(options, nullptr, nullptr, nullptr, &jac) || jac.num_cols != nb_params + 6 * static_cast<int>(v_poses.size()))
-    {
-      return false;
-    }
-
-    // Normalize the columns, as the parameters have very different scales
-    Eigen::VectorXd scales = Eigen::VectorXd::Zero(jac.num_cols);
-    for (size_t k = 0ul; k < jac.values.size(); ++k)
-    {
-      scales[jac.cols[k]] += jac.values[k] * jac.values[k];
-    }
-    if (!(scales.minCoeff() > 0.))
-    {
-      return false;
-    }
-    scales = scales.cwiseSqrt().cwiseInverse();
-
-    // Hessian, whose blocks between two poses are null
-    using Matrix6 = Eigen::Matrix<double,6,6>;
-    Eigen::MatrixXd H = Eigen::MatrixXd::Zero(nb_params, nb_params);
-    std::vector<Matrix6> v_H_poses(v_poses.size(), Matrix6::Zero());
-    std::vector<Eigen::MatrixXd> v_H_cross(v_poses.size(), Eigen::MatrixXd::Zero(nb_params, 6));
-
-    for (int row = 0; row < jac.num_rows; ++row)
-    {
-      for (int k = jac.rows[row]; k < jac.rows[row+1]; ++k)
-      {
-        const int col_k = jac.cols[k];
-        const double val_k = jac.values[k] * scales[col_k];
-        for (int l = jac.rows[row]; l < jac.rows[row+1]; ++l)
-        {
-          const int col_l = jac.cols[l];
-          const double val = val_k * jac.values[l] * scales[col_l];
-          if (col_k < nb_params && col_l < nb_params)
-          {
-            H(col_k, col_l) += val;
-          }
-          else if (col_l >= nb_params)
-          {
-            const int pose_id = (col_l - nb_params) / 6;
-            if (col_k < nb_params)
-            {
-              v_H_cross[pose_id](col_k, (col_l - nb_params) % 6) += val;
-            }
-            else
-            {
-              v_H_poses[pose_id]((col_k - nb_params) % 6, (col_l - nb_params) % 6) += val;
-            }
-          }
-        }
-      }
-    }
-
-    // Marginalize the poses
-    for (size_t i = 0ul; i < v_poses.size(); ++i)
-    {
-      const Eigen::LLT<Matrix6> llt(v_H_poses[i]);
-      if (llt.info() != Eigen::Success)
-      {
-        return false;
-      }
-      H -= v_H_cross[i] * llt.solve(v_H_cross[i].transpose());
-    }
-
-    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(H);
-    if (solver.info() != Eigen::Success || !(solver.eigenvalues().minCoeff() > 1e-12))
-    {
-      return false;
-    }
-
-    const Eigen::VectorXd param_scales = scales.head(nb_params);
-    m_cov = param_scales.asDiagonal() * solver.eigenvectors() * solver.eigenvalues().cwiseInverse().asDiagonal()
-            * solver.eigenvectors().transpose() * param_scales.asDiagonal();
-    return true;
-  }
-
-  // Covariance of one of the requested parameters, in its tangent space for a pose
-  Eigen::MatrixXd
-  getBlock(const double* _pparam, const int _size) const
-  {
-    const int offset = m_map_offsets.at(_pparam);
-    return m_cov.block(offset, offset, _size, _size);
-  }
-
-  std::vector<double>
-  getBlock(const std::vector<double>& _param, const double _scale) const
-  {
-    const Eigen::MatrixXd cov = _scale * getBlock(_param.data(), static_cast<int>(_param.size()));
-    return std::vector<double>(cov.data(), cov.data() + cov.size());
-  }
-
-private:
-  static int
-  getTangentSize(const ceres::Problem& _problem, const double* _pblock)
-  {
-#if CERES_VERSION_MAJOR >= 2 && CERES_VERSION_MINOR >= 1
-    return _problem.ParameterBlockTangentSize(_pblock);
-#else
-    return _problem.ParameterBlockLocalSize(_pblock);
-#endif
-  }
-
-  std::map<const double*, int> m_map_offsets;
-  Eigen::MatrixXd m_cov;
-};
-
-// Transformation that is the closest to the other ones, robust to the image pairs that do not match.
-// The depth of the target is used to compare the translations to the rotations.
-Sophus::SE3d
-getMedianTransformation(const std::vector<Sophus::SE3d>& _v_T, const double _depth)
-{
-  // Enough to be robust, and the time is quadratic
-  const size_t step = _v_T.size() / 300ul + 1ul;
-
-  Sophus::SE3d best_T = _v_T[0];
-  double best_dist = std::numeric_limits<double>::max();
-  for (size_t i = 0ul; i < _v_T.size(); i += step)
-  {
-    std::vector<double> v_dist;
-    for (size_t j = 0ul; j < _v_T.size(); j += step)
-    {
-      const Sophus::SE3d diff = _v_T[i] * _v_T[j].inverse();
-      v_dist.push_back(diff.so3().log().norm() + (_v_T[i].translation() - _v_T[j].translation()).norm() / _depth);
-    }
-    std::nth_element(v_dist.begin(), v_dist.begin() + v_dist.size() / 2, v_dist.end());
-    if (v_dist[v_dist.size() / 2] < best_dist)
-    {
-      best_dist = v_dist[v_dist.size() / 2];
-      best_T = _v_T[i];
-    }
-  }
-  return best_T;
 }
 
 void
@@ -921,22 +755,34 @@ EZCalibrator::estimateUncertainties(
 
   const std::vector<const double*> v_params = {_focal_param.data(), _pp_param.data(), _dist_param.data()};
 
-  // Ceres assumes residuals with unit variance (i.e. a corner noise of 1 px),
-  // so scale the covariance with the noise variance estimated from the residuals
-  ParamsCovariance covariance;
+  ceres::Covariance::Options cov_options;
+  ceres::Covariance ceres_covariance(cov_options);
 
-  if (!(noise_var > 0.) || !covariance.compute(_problem, v_params))
+  if (!(noise_var > 0.) || !ceres_covariance.Compute(v_params, &_problem))
   {
     std::cout << "\nCovariance Estimation Failed!\n";
     std::cout << "The Jacobian is most likely rank deficient!\n\n";
     return;
   }
 
+  // Ceres assumes residuals with unit variance (i.e. a corner noise of 1 px),
+  // so scale the covariance with the noise variance estimated from the residuals
+  const auto get_scaled_cov = [&](const std::vector<double>& _param)
+  {
+    std::vector<double> vcov(_param.size()*_param.size());
+    ceres_covariance.GetCovarianceBlock(_param.data(), _param.data(), vcov.data());
+    for (auto& cov : vcov)
+    {
+      cov *= noise_var;
+    }
+    return vcov;
+  };
+
   std::cout << "\nEstimated corner noise (std) : " << std::sqrt(noise_var) << " px\n";
 
-  m_pcamera->m_pcalib_params->setFocalStd(covariance.getBlock(_focal_param, noise_var));
-  m_pcamera->m_pcalib_params->setPPStd(covariance.getBlock(_pp_param, noise_var));
-  m_pcamera->m_pdist_params->setDistParamsStd(covariance.getBlock(_dist_param, noise_var));
+  m_pcamera->m_pcalib_params->setFocalStd(get_scaled_cov(_focal_param));
+  m_pcamera->m_pcalib_params->setPPStd(get_scaled_cov(_pp_param));
+  m_pcamera->m_pdist_params->setDistParamsStd(get_scaled_cov(_dist_param));
 }
 
 // Compute Tcw, a focal and a distortion coef. with P5Pfr LO-RANSAC from PoseLib.
@@ -1101,7 +947,7 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
   }
 
   // Well fitted views of each image name, i.e. taken simultaneously. Null for the cameras without such a view.
-  std::map<std::string, std::vector<CalibFrame*>> map_views;
+  ViewsMap map_views;
   for (size_t i = 0ul; i < nb_cams; ++i)
   {
     if (!_v_cameras[i].m_is_calibrated)
@@ -1120,21 +966,71 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
     }
   }
 
-  const std::vector<size_t> v_nb_links = initRegistration(_v_cameras, map_views);
-
-  if (std::count_if(_v_cameras.begin(), _v_cameras.end(), [](const Camera& _cam) { return _cam.m_is_registered; }) < 2)
-  {
-    return;
-  }
-
   std::cout << "\n\n=========================================\n";
   std::cout << "     Ceres based Multi-Camera Calibration";
   std::cout << "\n=========================================\n";
 
-  // The initial transformations are only approximate, so only the images that are clearly not synchronized are
-  // split at first
-  optimizeRig(_v_cameras, map_views, kMaxIniPairErr);
-  optimizeRig(_v_cameras, map_views, CalibFrame::kMaxMedErr);
+  // Transformations with the calibration of each camera alone
+  std::vector<bool> v_is_matched = registerCameras(_v_cameras, map_views);
+
+  for (size_t i = 1ul; i < nb_cams; ++i)
+  {
+    if (_v_cameras[i].m_is_calibrated && !_v_cameras[i].m_is_registered)
+    {
+      _v_cameras[i].addWarning("No usable image pair between cam" + std::to_string(i) + " and cam0, or a camera linked to it: "
+                               "its transformation is not estimated (images taken simultaneously must have the same name)");
+    }
+  }
+
+  const size_t nb_registered = std::count_if(_v_cameras.begin(), _v_cameras.end(), [](const Camera& _cam) { return _cam.m_is_registered; });
+  if (nb_registered < 2ul)
+  {
+    return;
+  }
+
+  const auto all_matched = [&]
+  {
+    return static_cast<size_t>(std::count(v_is_matched.begin(), v_is_matched.end(), true)) == nb_registered;
+  };
+
+  // If some image pairs do not match, either the cameras are not synchronized, or the calibration of one of them alone
+  // is not accurate enough, which the other ones can fix. Only keep the result in the second case: otherwise, the
+  // calibration of each camera would be degraded.
+  if (!all_matched())
+  {
+    std::cout << "\nSome image pairs do not match: trying to optimize all the cameras together\n";
+
+    const RigState ini_state = saveState(_v_cameras);
+    const std::vector<bool> v_ini_is_matched = v_is_matched;
+
+    std::vector<bool> v_all_cams(nb_cams);
+    for (size_t i = 0ul; i < nb_cams; ++i)
+    {
+      v_all_cams[i] = _v_cameras[i].m_is_registered;
+    }
+
+    bool success = optimizeRig(_v_cameras, map_views, v_all_cams, kMaxIniPairErr);
+    if (success)
+    {
+      v_is_matched = registerCameras(_v_cameras, map_views);
+      success = all_matched();
+    }
+
+    if (!success)
+    {
+      std::cout << "\nThe image pairs still do not match: going back to the previous calibration\n";
+      restoreState(_v_cameras, ini_state);
+      v_is_matched = v_ini_is_matched;
+    }
+  }
+
+  // Only the cameras that match are optimized together. Done twice, as the image pairs are checked with the
+  // calibration given by the previous step.
+  const bool is_optimized = std::count(v_is_matched.begin(), v_is_matched.end(), true) > 1
+                            && optimizeRig(_v_cameras, map_views, v_is_matched, -1.)
+                            && optimizeRig(_v_cameras, map_views, v_is_matched, -1.);
+
+  const std::vector<size_t> v_nb_links = countMatchingPairs(_v_cameras, map_views);
 
   std::cout << "\nOptimized Parameters ";
   std::cout << "\n=================================\n";
@@ -1152,98 +1048,302 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
     cam.m_pcalib_params->displayParamsWithStd();
     cam.m_pdist_params->displayParamsWithStd();
 
-    if (i > 0)
+    if (i == 0ul)
     {
-      std::cout << "\nCam0 to Cam" << i << " 3x4 transformation:\n";
-      std::cout << cam.m_T_cam0_2_cam.matrix3x4() << "\n";
+      continue;
+    }
+
+    const bool is_reliable = checkRegistration(_v_cameras, i, map_views, v_nb_links[i], v_is_matched[i]);
+
+    // It only reflects the noise of the corners, so it would be misleading for a wrong transformation
+    if (!is_reliable || !is_optimized)
+    {
+      cam.m_trans_std.setZero();
+      cam.m_rot_std_deg.setZero();
+    }
+
+    std::cout << "\nCam0 to Cam" << i << " 3x4 transformation:\n";
+    std::cout << cam.m_T_cam0_2_cam.matrix3x4() << "\n";
+    if (cam.hasTransformationStd())
+    {
       std::cout << "\n Translation std : " << cam.m_trans_std.transpose();
       std::cout << "\n Rotation std (degrees) : " << cam.m_rot_std_deg.transpose() << "\n\n";
-
-      checkRegistration(_v_cameras, i, map_views, v_nb_links[i]);
+    }
+    else
+    {
+      std::cout << "\n Std : not available\n\n";
     }
   }
 }
 
-std::vector<size_t>
-EZCalibrator::initRegistration(std::vector<Camera>& _v_cameras, const ViewsMap& _map_views) const
+EZCalibrator::RigState
+EZCalibrator::saveState(const std::vector<Camera>& _v_cameras) const
+{
+  RigState state;
+  for (const auto& cam : _v_cameras)
+  {
+    CameraState cam_state;
+    if (cam.m_is_registered)
+    {
+      cam_state.m_calib_params.reset(new IntrinsicsParam(*cam.m_pcalib_params));
+      cam_state.m_v_dist = cam.m_pdist_params->getDistParameters();
+      cam_state.m_v_frames = cam.m_v_calib_frames;
+      cam_state.m_T_cam0_2_cam = cam.m_T_cam0_2_cam;
+    }
+    cam_state.m_v_dist_std = cam.m_pdist_params->getDistParamsStd();
+    state.push_back(std::move(cam_state));
+  }
+  return state;
+}
+
+void
+EZCalibrator::restoreState(std::vector<Camera>& _v_cameras, const RigState& _state) const
+{
+  for (size_t i = 0ul; i < _v_cameras.size(); ++i)
+  {
+    auto& cam = _v_cameras[i];
+    const auto& cam_state = _state[i];
+
+    cam.m_is_registered = cam_state.m_calib_params != nullptr;
+    if (!cam.m_is_registered)
+    {
+      continue;
+    }
+
+    cam.m_pcalib_params.reset(new IntrinsicsParam(*cam_state.m_calib_params));
+    cam.m_pdist_params->resetParameters(cam_state.m_v_dist);
+
+    // Set from the diagonal of the covariance
+    const size_t nb_dist = cam_state.m_v_dist_std.size();
+    std::vector<double> v_cov(nb_dist * nb_dist, 0.);
+    for (size_t j = 0ul; j < nb_dist; ++j)
+    {
+      v_cov[nb_dist * j + j] = cam_state.m_v_dist_std[j] * cam_state.m_v_dist_std[j];
+    }
+    cam.m_pdist_params->setDistParamsStd(v_cov);
+
+    // Copied one by one, to keep the pointers to the views valid
+    std::copy(cam_state.m_v_frames.begin(), cam_state.m_v_frames.end(), cam.m_v_calib_frames.begin());
+    cam.m_T_cam0_2_cam = cam_state.m_T_cam0_2_cam;
+  }
+}
+
+double
+EZCalibrator::getMaxPairError(const Camera& _ref_camera, const Camera& _camera) const
+{
+  const auto get_views_err = [](const Camera& _cam)
+  {
+    std::vector<double> v_err;
+    for (const auto& calib_frame : _cam.m_v_calib_frames)
+    {
+      if (calib_frame.isWellFitted())
+      {
+        v_err.push_back(calib_frame.med_err);
+      }
+    }
+    if (v_err.empty())
+    {
+      return 0.;
+    }
+    std::nth_element(v_err.begin(), v_err.begin() + v_err.size() / 2, v_err.end());
+    return v_err[v_err.size() / 2];
+  };
+
+  // The errors of the other camera are converted to pixels of this one
+  const double ref_err = get_views_err(_ref_camera) * _camera.m_pcalib_params->getMeanFocal() / _ref_camera.m_pcalib_params->getMeanFocal();
+  return kMaxPairErrRatio * std::max(kMinViewErr, std::max(ref_err, get_views_err(_camera)));
+}
+
+EZCalibrator::CameraLink
+EZCalibrator::linkCameras(const Camera& _ref_camera, const Camera& _camera, const std::vector<std::pair<const CalibFrame*, const CalibFrame*>>& _v_pairs) const
+{
+  const double max_err = getMaxPairError(_ref_camera, _camera);
+
+  CameraLink link;
+
+  // Errors of the image pairs for a transformation, and a score that is the number of pairs without error
+  const auto evaluate = [&](const Sophus::SE3d& _T, const size_t _step, std::vector<double>& _v_err)
+  {
+    double score = 0.;
+    _v_err.clear();
+    for (size_t k = 0ul; k < _v_pairs.size(); k += _step)
+    {
+      const double err = computePairError(_camera, *_v_pairs[k].second, _T * _v_pairs[k].first->m_T_world_2_cam);
+      _v_err.push_back(err);
+      score += 1. / (1. + err * err / (max_err * max_err));
+    }
+    return score;
+  };
+
+  // Start from the image pair that agrees the most with the other ones. A subset is enough, as the time is quadratic.
+  const size_t step = _v_pairs.size() / 100ul + 1ul;
+  std::vector<double> v_err;
+  double best_score = -1.;
+  for (size_t k = 0ul; k < _v_pairs.size(); k += step)
+  {
+    const Sophus::SE3d T = _v_pairs[k].second->m_T_world_2_cam * _v_pairs[k].first->m_T_world_2_cam.inverse();
+    const double score = evaluate(T, step, v_err);
+    if (score > best_score)
+    {
+      best_score = score;
+      link.m_T = T;
+    }
+  }
+
+  // Refine the transformation only, with a fixed calibration
+  Sophus::SE3d opt_T = link.m_T;
+  if (optimizePose(_camera, _v_pairs, opt_T))
+  {
+    std::vector<double> v_ini_err;
+    if (evaluate(opt_T, 1ul, v_err) >= evaluate(link.m_T, 1ul, v_ini_err))
+    {
+      link.m_T = opt_T;
+    }
+  }
+
+  link.m_score = evaluate(link.m_T, 1ul, v_err);
+  std::nth_element(v_err.begin(), v_err.begin() + v_err.size() / 2, v_err.end());
+  link.m_is_matched = v_err[v_err.size() / 2] <= max_err * kMaxMedPairErrRatio / kMaxPairErrRatio;
+  return link;
+}
+
+std::vector<bool>
+EZCalibrator::registerCameras(std::vector<Camera>& _v_cameras, const ViewsMap& _map_views) const
 {
   const size_t nb_cams = _v_cameras.size();
 
-  // Transformations from cam i to cam j given by each of their common images
-  std::vector<std::vector<std::vector<Sophus::SE3d>>> v_T(nb_cams, std::vector<std::vector<Sophus::SE3d>>(nb_cams));
-  std::vector<double> v_depths;
-  for (const auto& views : _map_views)
+  std::vector<std::vector<CameraLink>> v_links(nb_cams, std::vector<CameraLink>(nb_cams));
+  for (size_t i = 0ul; i < nb_cams; ++i)
   {
-    for (size_t i = 0ul; i < nb_cams; ++i)
+    for (size_t j = i + 1ul; j < nb_cams; ++j)
     {
-      for (size_t j = 0ul; j < nb_cams; ++j)
+      std::vector<std::pair<const CalibFrame*, const CalibFrame*>> v_pairs;
+      for (const auto& views : _map_views)
       {
-        if (i != j && views.second[i] != nullptr && views.second[j] != nullptr)
+        const CalibFrame *pview_i = views.second[i], *pview_j = views.second[j];
+        if (pview_i != nullptr && pview_j != nullptr && pview_i->isWellFitted() && pview_j->isWellFitted())
         {
-          v_T[i][j].push_back(views.second[j]->m_T_world_2_cam * views.second[i]->m_T_world_2_cam.inverse());
-          v_depths.push_back((views.second[i]->m_T_world_2_cam * m_pcalib_detector->getTargetCoords()[0]).norm());
+          v_pairs.emplace_back(pview_i, pview_j);
         }
+      }
+
+      if (!v_pairs.empty())
+      {
+        v_links[i][j] = linkCameras(_v_cameras[i], _v_cameras[j], v_pairs);
+        v_links[j][i] = v_links[i][j];
+        v_links[j][i].m_T = v_links[i][j].m_T.inverse();
+
+        std::cout << "\nMulti-Camera Calib -- " << v_pairs.size() << " image pairs between cam" << i << " and cam" << j
+                  << (v_links[i][j].m_is_matched ? "\n" : ", which do not match\n");
       }
     }
   }
 
-  // Number of image pairs of the weakest link between cam0 and each camera
-  std::vector<size_t> v_nb_links(nb_cams, 0ul);
-  v_nb_links[0] = std::numeric_limits<size_t>::max();
-
+  for (auto& cam : _v_cameras)
+  {
+    cam.m_is_registered = false;
+  }
   _v_cameras[0].m_is_registered = true;
   _v_cameras[0].m_T_cam0_2_cam = Sophus::SE3d();
 
-  double depth = 1.;
-  if (!v_depths.empty())
-  {
-    std::nth_element(v_depths.begin(), v_depths.begin() + v_depths.size() / 2, v_depths.end());
-    depth = v_depths[v_depths.size() / 2];
-  }
+  std::vector<bool> v_is_matched(nb_cams, false);
+  v_is_matched[0] = true;
 
-  // Link the cameras one by one to the ones that are already registered, starting with the strongest links
+  // Link the cameras one by one to the ones that are already registered. The links that match come first, then the
+  // ones with the most image pairs that agree.
   while (true)
   {
-    size_t best_i = 0ul, best_j = 0ul, nb_best = 0ul;
+    size_t best_i = 0ul, best_j = 0ul;
+    std::pair<bool, double> best_link(false, 0.);
     for (size_t i = 0ul; i < nb_cams; ++i)
     {
       for (size_t j = 0ul; j < nb_cams; ++j)
       {
-        if (_v_cameras[i].m_is_registered && !_v_cameras[j].m_is_registered && v_T[i][j].size() > nb_best)
+        if (!_v_cameras[i].m_is_registered || _v_cameras[j].m_is_registered)
+        {
+          continue;
+        }
+
+        const std::pair<bool, double> link(v_is_matched[i] && v_links[i][j].m_is_matched, v_links[i][j].m_score);
+        if (link > best_link)
         {
           best_i = i;
           best_j = j;
-          nb_best = v_T[i][j].size();
+          best_link = link;
         }
       }
     }
 
-    if (nb_best == 0ul)
+    if (!(best_link.second > 0.))
     {
       break;
     }
 
-    std::cout << "\nMulti-Camera Calib -- cam" << best_j << " linked to cam" << best_i << " by " << nb_best << " image pairs\n";
-
-    _v_cameras[best_j].m_T_cam0_2_cam = getMedianTransformation(v_T[best_i][best_j], depth) * _v_cameras[best_i].m_T_cam0_2_cam;
+    _v_cameras[best_j].m_T_cam0_2_cam = v_links[best_i][best_j].m_T * _v_cameras[best_i].m_T_cam0_2_cam;
     _v_cameras[best_j].m_is_registered = true;
-    v_nb_links[best_j] = std::min(v_nb_links[best_i], nb_best);
+    v_is_matched[best_j] = best_link.first;
   }
 
-  for (size_t i = 1ul; i < nb_cams; ++i)
+  return v_is_matched;
+}
+
+std::vector<size_t>
+EZCalibrator::countMatchingPairs(const std::vector<Camera>& _v_cameras, const ViewsMap& _map_views) const
+{
+  const size_t nb_cams = _v_cameras.size();
+
+  std::vector<std::vector<size_t>> v_nb_pairs(nb_cams, std::vector<size_t>(nb_cams, 0ul));
+  for (size_t i = 0ul; i < nb_cams; ++i)
   {
-    if (_v_cameras[i].m_is_calibrated && !_v_cameras[i].m_is_registered)
+    for (size_t j = i + 1ul; j < nb_cams; ++j)
     {
-      _v_cameras[i].addWarning("No usable image pair between cam" + std::to_string(i) + " and cam0, or a camera linked to it: "
-                               "its transformation is not estimated (images taken simultaneously must have the same name)");
+      if (!_v_cameras[i].m_is_registered || !_v_cameras[j].m_is_registered)
+      {
+        continue;
+      }
+
+      const double max_err = getMaxPairError(_v_cameras[i], _v_cameras[j]);
+      for (const auto& views : _map_views)
+      {
+        if (views.second[i] != nullptr && views.second[j] != nullptr
+            && computePairError(_v_cameras[j], *views.second[j], _v_cameras[j].m_T_cam0_2_cam * _v_cameras[i].m_T_cam0_2_cam.inverse()
+                                                                     * views.second[i]->m_T_world_2_cam) <= max_err)
+        {
+          ++v_nb_pairs[i][j];
+          ++v_nb_pairs[j][i];
+        }
+      }
     }
   }
 
+  // Path from cam0 to each camera whose weakest link has the most pairs
+  std::vector<size_t> v_nb_links(nb_cams, 0ul);
+  std::vector<bool> v_is_done(nb_cams, false);
+  v_nb_links[0] = std::numeric_limits<size_t>::max();
+  for (size_t n = 0ul; n < nb_cams; ++n)
+  {
+    size_t best_i = nb_cams;
+    for (size_t i = 0ul; i < nb_cams; ++i)
+    {
+      if (!v_is_done[i] && (best_i == nb_cams || v_nb_links[i] > v_nb_links[best_i]))
+      {
+        best_i = i;
+      }
+    }
+    v_is_done[best_i] = true;
+    for (size_t j = 0ul; j < nb_cams; ++j)
+    {
+      if (!v_is_done[j])
+      {
+        v_nb_links[j] = std::max(v_nb_links[j], std::min(v_nb_links[best_i], v_nb_pairs[best_i][j]));
+      }
+    }
+  }
   return v_nb_links;
 }
 
-void
-EZCalibrator::optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_views, const double _max_pair_err) const
+bool
+EZCalibrator::optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_views, const std::vector<bool>& _v_use_cam, const double _max_pair_err) const
 {
   const size_t nb_cams = _v_cameras.size();
   const std::vector<Eigen::Vector3d>& v_tgt_coords = m_pcalib_detector->getTargetCoords();
@@ -1262,7 +1362,7 @@ EZCalibrator::optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_
     std::vector<std::pair<size_t, CalibFrame*>> v_remaining;
     for (size_t i = 0ul; i < nb_cams; ++i)
     {
-      if (_v_cameras[i].m_is_registered && views.second[i] != nullptr)
+      if (_v_use_cam[i] && views.second[i] != nullptr && views.second[i]->isWellFitted())
       {
         v_remaining.emplace_back(i, views.second[i]);
       }
@@ -1278,8 +1378,9 @@ EZCalibrator::optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_
         pose.m_T_world_2_cam0 = _v_cameras[ref_view.first].m_T_cam0_2_cam.inverse() * ref_view.second->m_T_world_2_cam;
         for (const auto& view : v_remaining)
         {
+          const double max_pair_err = _max_pair_err > 0. ? _max_pair_err : getMaxPairError(_v_cameras[ref_view.first], _v_cameras[view.first]);
           if (view.first == ref_view.first
-              || computePairError(_v_cameras[view.first], *view.second, pose.m_T_world_2_cam0) <= _max_pair_err)
+              || computePairError(_v_cameras[view.first], *view.second, _v_cameras[view.first].m_T_cam0_2_cam * pose.m_T_world_2_cam0) <= max_pair_err)
           {
             pose.m_v_views.push_back(view);
           }
@@ -1324,7 +1425,7 @@ EZCalibrator::optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_
   for (size_t i = 0ul; i < nb_cams; ++i)
   {
     const auto& cam = _v_cameras[i];
-    if (!cam.m_is_registered)
+    if (!_v_use_cam[i])
     {
       continue;
     }
@@ -1333,6 +1434,10 @@ EZCalibrator::optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_
     v_pp_param[i] = cam.m_pcalib_params->getPrincipalPoint();
     v_dist_param[i] = cam.m_pdist_params->getDistParameters();
     v_opt_Tcic0[i] = cam.m_T_cam0_2_cam;
+
+    problem.AddParameterBlock(v_focal_param[i].data(), v_focal_param[i].size());
+    problem.AddParameterBlock(v_pp_param[i].data(), v_pp_param[i].size());
+    problem.AddParameterBlock(v_dist_param[i].data(), v_dist_param[i].size());
 
     // auto to handle LocalParametrization / Manifold changes in Ceres
     auto *local_param = new AutoDiffLocalLeftSE3();
@@ -1386,42 +1491,47 @@ EZCalibrator::optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_
 
   if (!summary.IsSolutionUsable())
   {
-    _v_cameras[0].addWarning("The joint optimization of the cameras failed: the results are likely inaccurate!");
-    return;
+    std::cout << "\nThe joint optimization of the cameras failed!\n";
+    return false;
   }
 
-  // Noise of the corners, without the outliers
+  for (size_t i = 0ul; i < nb_cams; ++i)
+  {
+    if (_v_use_cam[i])
+    {
+      _v_cameras[i].m_pcalib_params->resetParameters(v_focal_param[i], v_pp_param[i]);
+      _v_cameras[i].m_pdist_params->resetParameters(v_dist_param[i]);
+      _v_cameras[i].m_T_cam0_2_cam = v_opt_Tcic0[i];
+    }
+  }
+
+  // Errors of the corners with the shared poses, to estimate their noise
   std::vector<double> v_err;
   for (const auto& pose : v_poses)
   {
     for (const auto& view : pose.m_v_views)
     {
-      // The focal and the other parameters are updated below
-      auto& cam = _v_cameras[view.first];
-      cam.m_pcalib_params->resetParameters(v_focal_param[view.first], v_pp_param[view.first]);
-      cam.m_pdist_params->resetParameters(v_dist_param[view.first]);
-      cam.m_T_cam0_2_cam = v_opt_Tcic0[view.first];
+      const auto& cam = _v_cameras[view.first];
 
-      CalibFrame frame = *view.second;
-      frame.m_T_world_2_cam = cam.m_T_cam0_2_cam * pose.m_T_world_2_cam0;
-      const std::vector<double> v_view_err = updateViewErrors(cam, v_tgt_coords, frame);
+      view.second->m_T_world_2_cam = cam.m_T_cam0_2_cam * pose.m_T_world_2_cam0;
+      const std::vector<double> v_view_err = updateViewErrors(cam, v_tgt_coords, *view.second);
       v_err.insert(v_err.end(), v_view_err.begin(), v_view_err.end());
-    }
-  }
 
-  // Each view keeps its own pose, so that its errors only depend on the calibration of its camera
-  for (const auto& pose : v_poses)
-  {
-    for (const auto& view : pose.m_v_views)
-    {
-      refineViewPose(_v_cameras[view.first], *view.second);
+      // Each view then gets its own pose, so that its errors only depend on the calibration of its camera
+      const std::vector<std::pair<const CalibFrame*, const CalibFrame*>> v_own_pair = {{nullptr, view.second}};
+      Sophus::SE3d T_world_2_cam = view.second->m_T_world_2_cam;
+      if (optimizePose(cam, v_own_pair, T_world_2_cam))
+      {
+        view.second->m_T_world_2_cam = T_world_2_cam;
+        updateViewErrors(cam, v_tgt_coords, *view.second);
+      }
     }
   }
 
   std::vector<const double*> v_params;
   for (size_t i = 0ul; i < nb_cams; ++i)
   {
-    if (_v_cameras[i].m_is_registered)
+    if (_v_use_cam[i])
     {
       v_params.insert(v_params.end(), {v_focal_param[i].data(), v_pp_param[i].data(), v_dist_param[i].data()});
       if (i > 0ul && v_is_linked[i])
@@ -1433,31 +1543,50 @@ EZCalibrator::optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_
 
   const double noise_var = computeNoiseVariance(v_err, summary.num_effective_parameters_reduced);
 
-  ParamsCovariance covariance;
-  if (!(noise_var > 0.) || !covariance.compute(problem, v_params))
+  ceres::Covariance::Options cov_options;
+  ceres::Covariance ceres_covariance(cov_options);
+  if (!(noise_var > 0.) || !ceres_covariance.Compute(v_params, &problem))
   {
     std::cout << "\nCovariance Estimation Failed!\n";
     std::cout << "The Jacobian is most likely rank deficient!\n\n";
-    return;
+    for (auto& cam : _v_cameras)
+    {
+      cam.m_trans_std.setZero();
+      cam.m_rot_std_deg.setZero();
+    }
+    return true;
   }
 
   std::cout << "\nEstimated corner noise (std) : " << std::sqrt(noise_var) << " px\n";
 
+  const auto get_scaled_cov = [&](const std::vector<double>& _param)
+  {
+    std::vector<double> vcov(_param.size()*_param.size());
+    ceres_covariance.GetCovarianceBlock(_param.data(), _param.data(), vcov.data());
+    for (auto& cov : vcov)
+    {
+      cov *= noise_var;
+    }
+    return vcov;
+  };
+
   for (size_t i = 0ul; i < nb_cams; ++i)
   {
     auto& cam = _v_cameras[i];
-    if (!cam.m_is_registered)
+    if (!_v_use_cam[i])
     {
       continue;
     }
 
-    cam.m_pcalib_params->setFocalStd(covariance.getBlock(v_focal_param[i], noise_var));
-    cam.m_pcalib_params->setPPStd(covariance.getBlock(v_pp_param[i], noise_var));
-    cam.m_pdist_params->setDistParamsStd(covariance.getBlock(v_dist_param[i], noise_var));
+    cam.m_pcalib_params->setFocalStd(get_scaled_cov(v_focal_param[i]));
+    cam.m_pcalib_params->setPPStd(get_scaled_cov(v_pp_param[i]));
+    cam.m_pdist_params->setDistParamsStd(get_scaled_cov(v_dist_param[i]));
 
     if (i > 0ul && v_is_linked[i])
     {
-      const Eigen::Matrix<double,6,6> cov = noise_var * covariance.getBlock(v_opt_Tcic0[i].data(), 6);
+      Eigen::Matrix<double,6,6,Eigen::RowMajor> cov;
+      ceres_covariance.GetCovarianceBlockInTangentSpace(v_opt_Tcic0[i].data(), v_opt_Tcic0[i].data(), cov.data());
+      cov *= noise_var;
 
       // The increments are applied on the left (translation first): they also rotate the translation
       Eigen::Matrix<double,3,6> J_trans;
@@ -1467,14 +1596,16 @@ EZCalibrator::optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_
       cam.m_rot_std_deg = cov.bottomRightCorner<3,3>().diagonal().cwiseSqrt() * 180. / M_PI;
     }
   }
+
+  return true;
 }
 
-// Error (median, in pixels) of a view when the target is placed with respect to cam0
+// Error (median, in pixels) of a view for another pose of the target
 double
-EZCalibrator::computePairError(const Camera& _camera, const CalibFrame& _view, const Sophus::SE3d& _T_world_2_cam0) const
+EZCalibrator::computePairError(const Camera& _camera, const CalibFrame& _view, const Sophus::SE3d& _T_world_2_cam) const
 {
   CalibFrame frame = _view;
-  frame.m_T_world_2_cam = _camera.m_T_cam0_2_cam * _T_world_2_cam0;
+  frame.m_T_world_2_cam = _T_world_2_cam;
   updateViewErrors(_camera, m_pcalib_detector->getTargetCoords(), frame);
   return frame.med_err;
 }
@@ -1500,9 +1631,10 @@ EZCalibrator::getInlierCorners(const Camera& _camera, const CalibFrame& _view) c
   return v_ids;
 }
 
-// Update the pose of a view and its errors, with a fixed calibration
-void
-EZCalibrator::refineViewPose(const Camera& _camera, CalibFrame& _view) const
+// Optimize a pose with a fixed calibration. It is the transformation between two cameras for pairs of views, where the
+// first one gives the pose of the target, or the pose of the target in the camera if this first view is null.
+bool
+EZCalibrator::optimizePose(const Camera& _camera, const std::vector<std::pair<const CalibFrame*, const CalibFrame*>>& _v_pairs, Sophus::SE3d& _T) const
 {
   const std::vector<Eigen::Vector3d>& v_tgt_coords = m_pcalib_detector->getTargetCoords();
 
@@ -1511,23 +1643,44 @@ EZCalibrator::refineViewPose(const Camera& _camera, CalibFrame& _view) const
   std::vector<double> dist_param = _camera.m_pdist_params->getDistParameters();
 
   ceres::Problem problem;
-  auto *loss_function = new ceres::CauchyLoss(1.0);
+  auto *loss_function = new ceres::LossFunctionWrapper(new ceres::CauchyLoss(1.0), ceres::TAKE_OWNERSHIP);
   auto *local_param = new AutoDiffLocalLeftSE3();
-  problem.AddParameterBlock(_view.m_T_world_2_cam.data(), 7, local_param);
 
-  for (const size_t j : getInlierCorners(_camera, _view))
-  {
-    problem.AddResidualBlock(
-                _camera.m_pdist_params->createCeresCostFunction(_view.m_v_corners_px[j].x, _view.m_v_corners_px[j].y, v_tgt_coords[j]),
-                loss_function,
-                focal_param.data(),
-                pp_param.data(),
-                dist_param.data(),
-                _view.m_T_world_2_cam.data());
-  }
+  // Added first, as there might be no corner that fits
+  problem.AddParameterBlock(focal_param.data(), focal_param.size());
+  problem.AddParameterBlock(pp_param.data(), pp_param.size());
+  problem.AddParameterBlock(dist_param.data(), dist_param.size());
+  problem.AddParameterBlock(_T.data(), 7, local_param);
   problem.SetParameterBlockConstant(focal_param.data());
   problem.SetParameterBlockConstant(pp_param.data());
   problem.SetParameterBlockConstant(dist_param.data());
+
+  size_t nb_corners = 0ul;
+  for (const auto& pair : _v_pairs)
+  {
+    const Sophus::SE3d T_world_2_ref = pair.first != nullptr ? pair.first->m_T_world_2_cam : Sophus::SE3d();
+    for (const size_t j : getInlierCorners(_camera, *pair.second))
+    {
+      problem.AddResidualBlock(
+                  _camera.m_pdist_params->createCeresCostFunction(pair.second->m_v_corners_px[j].x, pair.second->m_v_corners_px[j].y, T_world_2_ref * v_tgt_coords[j]),
+                  loss_function,
+                  focal_param.data(),
+                  pp_param.data(),
+                  dist_param.data(),
+                  _T.data());
+      ++nb_corners;
+    }
+  }
+
+  // 3 corners are not enough to get a single pose. The loss function is only deleted with the residuals.
+  if (nb_corners < 4ul)
+  {
+    if (nb_corners == 0ul)
+    {
+      delete loss_function;
+    }
+    return false;
+  }
 
   ceres::Solver::Options options;
   options.linear_solver_type = ceres::LinearSolverType::DENSE_QR;
@@ -1535,12 +1688,11 @@ EZCalibrator::refineViewPose(const Camera& _camera, CalibFrame& _view) const
 
   ceres::Solver::Summary summary;
   ceres::Solve(options, &problem, &summary);
-
-  updateViewErrors(_camera, v_tgt_coords, _view);
+  return summary.IsSolutionUsable();
 }
 
-void
-EZCalibrator::checkRegistration(std::vector<Camera>& _v_cameras, const size_t _cam_id, const ViewsMap& _map_views, const size_t _nb_links) const
+bool
+EZCalibrator::checkRegistration(std::vector<Camera>& _v_cameras, const size_t _cam_id, const ViewsMap& _map_views, const size_t _nb_links, const bool _is_matched) const
 {
   auto& camera = _v_cameras[_cam_id];
   const std::string name = "cam" + std::to_string(_cam_id);
@@ -1556,7 +1708,9 @@ EZCalibrator::checkRegistration(std::vector<Camera>& _v_cameras, const size_t _c
       continue;
     }
 
-    // Place the target from the image of cam0 if possible, or from the one of another camera
+    // Place the target from the image of cam0 if possible, or from the camera that matches the best
+    PairError pair_err;
+    std::vector<double> v_pair_err;
     for (size_t i = 0ul; i < _v_cameras.size(); ++i)
     {
       if (i == _cam_id || !_v_cameras[i].m_is_registered || views.second[i] == nullptr)
@@ -1568,14 +1722,27 @@ EZCalibrator::checkRegistration(std::vector<Camera>& _v_cameras, const size_t _c
       frame.m_T_world_2_cam = camera.m_T_cam0_2_cam * _v_cameras[i].m_T_cam0_2_cam.inverse() * views.second[i]->m_T_world_2_cam;
 
       const std::vector<double> v_err = updateViewErrors(camera, m_pcalib_detector->getTargetCoords(), frame);
-      v_all_err.insert(v_all_err.end(), v_err.begin(), v_err.end());
-
-      camera.m_v_pair_errors.push_back({frame.m_img_name, static_cast<int>(i), frame.med_err});
-      if (!frame.isWellFitted())
+      if (v_pair_err.empty() || frame.med_err < pair_err.med_err)
       {
-        v_bad_pairs.push_back(frame.m_img_name);
+        pair_err = {frame.m_img_name, static_cast<int>(i), frame.med_err};
+        v_pair_err = v_err;
       }
-      break;
+      if (i == 0ul)
+      {
+        break;
+      }
+    }
+
+    if (v_pair_err.empty())
+    {
+      continue;
+    }
+
+    v_all_err.insert(v_all_err.end(), v_pair_err.begin(), v_pair_err.end());
+    camera.m_v_pair_errors.push_back(pair_err);
+    if (!(pair_err.med_err <= CalibFrame::kMaxMedErr))
+    {
+      v_bad_pairs.push_back(pair_err.ref_cam == 0 ? pair_err.img_name : pair_err.img_name + " (with cam" + std::to_string(pair_err.ref_cam) + ")");
     }
   }
 
@@ -1591,19 +1758,31 @@ EZCalibrator::checkRegistration(std::vector<Camera>& _v_cameras, const size_t _c
   camera.m_pairs_med_err = v_all_err[v_all_err.size() / 2];
   camera.m_pairs_rmse_err = std::sqrt(sum_sq_err / static_cast<double>(v_all_err.size()));
 
-  if (_nb_links < kMinPairs)
+  const bool is_wrong = !(camera.m_pairs_med_err <= CalibFrame::kMaxMedErr);
+
+  if (_nb_links < kMinPairs && !is_wrong)
   {
-    camera.addWarning("Only " + std::to_string(_nb_links) + " image pair(s) to link " + name
+    camera.addWarning("Only " + std::to_string(_nb_links) + " matching image pair(s) to link " + name
                       + " to cam0: its transformation is likely inaccurate!");
   }
 
+  if (!_is_matched && !is_wrong)
+  {
+    std::ostringstream warning;
+    warning << "The image pairs of " << name << " do not match as well as the views of each camera alone (median error of "
+            << camera.m_pairs_med_err << " px): its transformation is likely inaccurate, and it is not used to refine the intrinsics. "
+            << "The cameras might not be exactly synchronized.";
+    camera.addWarning(warning.str());
+  }
+
+  const bool is_reliable = _is_matched && !is_wrong && _nb_links >= kMinPairs;
   if (v_bad_pairs.empty())
   {
-    return;
+    return is_reliable;
   }
 
   std::ostringstream warning;
-  if (camera.m_pairs_med_err > CalibFrame::kMaxMedErr)
+  if (is_wrong)
   {
     warning << "The transformation from cam0 to " << name << " is most likely wrong (median error of "
             << camera.m_pairs_med_err << " px over its image pairs)!";
@@ -1626,6 +1805,7 @@ EZCalibrator::checkRegistration(std::vector<Camera>& _v_cameras, const size_t _c
   }
   warning << ".";
   camera.addWarning(warning.str());
+  return is_reliable;
 }
 
 void 

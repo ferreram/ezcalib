@@ -54,20 +54,51 @@ private:
   // Well fitted views of each camera (or null) for each image name
   using ViewsMap = std::map<std::string, std::vector<CalibFrame*>>;
 
-  // Compute the initial transformations, directly from cam0 or through other cameras. Returns the number of
-  // image pairs of the weakest link between cam0 and each camera.
-  std::vector<size_t> initRegistration(std::vector<Camera>& _v_cameras, const ViewsMap& _map_views) const;
+  // Transformation between two cameras, from their common images
+  struct CameraLink
+  {
+    Sophus::SE3d m_T;
+    double m_score = 0.;       // Number of image pairs, where the ones that do not agree count less
+    bool m_is_matched = false; // False if most of the pairs do not agree, e.g. if the cameras are not synchronized
+  };
 
-  // Optimize the intrinsics, the transformations and the poses of the target together.
-  // The views whose error is above _max_pair_err (in pixels) from the other cameras are not linked to them.
-  void optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_views, const double _max_pair_err) const;
+  // Results of a registered camera, to go back to them if an optimization degrades them
+  struct CameraState
+  {
+    std::unique_ptr<IntrinsicsParam> m_calib_params; // Null if the camera is not registered
+    std::vector<double> m_v_dist, m_v_dist_std;
+    std::vector<CalibFrame> m_v_frames;
+    Sophus::SE3d m_T_cam0_2_cam;
+  };
+  using RigState = std::vector<CameraState>;
 
-  double computePairError(const Camera& _camera, const CalibFrame& _view, const Sophus::SE3d& _T_world_2_cam0) const;
+  RigState saveState(const std::vector<Camera>& _v_cameras) const;
+  void restoreState(std::vector<Camera>& _v_cameras, const RigState& _state) const;
+
+  // Maximum error (median, in pixels) of an image pair in _camera, when the target is placed from _ref_camera
+  double getMaxPairError(const Camera& _ref_camera, const Camera& _camera) const;
+
+  CameraLink linkCameras(const Camera& _ref_camera, const Camera& _camera, const std::vector<std::pair<const CalibFrame*, const CalibFrame*>>& _v_pairs) const;
+
+  // Compute the transformations with the current intrinsics, directly from cam0 or through other cameras.
+  // Returns the cameras linked to cam0 by image pairs that match.
+  std::vector<bool> registerCameras(std::vector<Camera>& _v_cameras, const ViewsMap& _map_views) const;
+
+  // Number of matching image pairs of the weakest link between cam0 and each camera
+  std::vector<size_t> countMatchingPairs(const std::vector<Camera>& _v_cameras, const ViewsMap& _map_views) const;
+
+  // Optimize the intrinsics, the transformations and the poses of the target together, for the cameras in _v_use_cam.
+  // The views whose error is above _max_pair_err (in pixels) from the other cameras are not linked to them. If
+  // negative, getMaxPairError() is used. Returns false if it fails, without any change.
+  bool optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_views, const std::vector<bool>& _v_use_cam, const double _max_pair_err) const;
+
+  double computePairError(const Camera& _camera, const CalibFrame& _view, const Sophus::SE3d& _T_world_2_cam) const;
   std::vector<size_t> getInlierCorners(const Camera& _camera, const CalibFrame& _view) const;
-  void refineViewPose(const Camera& _camera, CalibFrame& _view) const;
+  bool optimizePose(const Camera& _camera, const std::vector<std::pair<const CalibFrame*, const CalibFrame*>>& _v_pairs, Sophus::SE3d& _T) const;
 
-  // Compute the errors of the image pairs of the camera, and warn if they are inconsistent
-  void checkRegistration(std::vector<Camera>& _v_cameras, const size_t _cam_id, const ViewsMap& _map_views, const size_t _nb_links) const;
+  // Compute the errors of the image pairs of the camera, and warn if they are inconsistent.
+  // Returns true if the transformation can be trusted.
+  bool checkRegistration(std::vector<Camera>& _v_cameras, const size_t _cam_id, const ViewsMap& _map_views, const size_t _nb_links, const bool _is_matched) const;
 
   void setupCalibrationProblem(const std::string& _config_file_path);
 

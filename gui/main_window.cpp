@@ -1002,6 +1002,10 @@ MainWindow::updateSummary()
                   .arg(cam.v_rot_std_deg[1], 0, 'f', 4)
                   .arg(cam.v_rot_std_deg[2], 0, 'f', 4);
     }
+    else
+    {
+      html += "<p>Std: not available</p>";
+    }
 
     if (!cam.v_pairs.empty())
     {

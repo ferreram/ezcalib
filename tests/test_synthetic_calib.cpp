@@ -400,6 +400,7 @@ testMultiCamera(const fs::path& _dir, const std::string& _config)
   run();
   check_good(1, "images not synchronized");
   check_warning(2, "is most likely wrong", "images not synchronized");
+  check(!v_cams[2].hasTransformationStd(), "images not synchronized: no uncertainty is given");
 
   rename([](const int _i) { return imgName(_i == 4 ? 5 : _i == 5 ? 4 : _i); });
   run();
@@ -409,7 +410,9 @@ testMultiCamera(const fs::path& _dir, const std::string& _config)
   rename([](const int _i) { return _i == 7 ? imgName(_i) : "other_" + imgName(_i); });
   run();
   check_good(1, "single pair");
-  check_warning(2, "Only 1 image pair(s)", "single pair");
+  check_warning(2, "Only 1 matching image pair(s)", "single pair");
+
+  check(!v_cams[2].hasTransformationStd(), "single pair: no uncertainty is given");
 
   rename([](const int _i) { return "other_" + imgName(_i); });
   run();
@@ -449,6 +452,97 @@ testMultiCamera(const fs::path& _dir, const std::string& _config)
 
   check(!ChessboardCalibDetector(7, 12, 0.05, false).isSymmetric() && ChessboardCalibDetector(7, 11, 0.05, false).isSymmetric(),
         "the chessboards that look the same upside down are detected");
+}
+
+// Cameras that do not match, which must not degrade the other ones nor their own calibration
+static void
+testUnsynchronizedCameras(const fs::path& _dir, const std::string& _config)
+{
+  const TrueCam cam0{{800, 500}, 440., 408., 244., {-0.28, 0.07, 0.0005, -0.0003}, false};
+  const TrueCam cam1{{1000, 640}, 550., 494., 325., {-0.27, 0.065, -0.0004, 0.0002}, false};
+
+  const Sophus::SE3d T_cam0_2_cam1(Sophus::SO3d::exp(Eigen::Vector3d(-0.017, 0.052, 0.009)), Eigen::Vector3d(-0.12, 0.002, 0.004));
+  const Sophus::SE3d T_cam0_2_cam2(Sophus::SO3d::exp(Eigen::Vector3d(0.02, 0.1, -0.01)), Eigen::Vector3d(-0.24, 0., 0.01));
+
+  EZCalibrator calibrator(_config);
+
+  const auto make_cam = [&](const TrueCam& _ref, const Sophus::SE3d& _T, std::vector<Sophus::SE3d> _v_poses) {
+    for (auto& T : _v_poses)
+      T = _T * T;
+    Camera cam = makeCamera(_dir, _ref, calibrator, makeCorners(_ref, _v_poses));
+    calibrator.calibrateViews(&cam);
+    return cam;
+  };
+  const auto trans_err = [](const Camera& _cam, const Sophus::SE3d& _T) { return (_cam.m_T_cam0_2_cam * _T.inverse()).translation().norm() * 1000.; };
+
+  // The target moves between the images of the two cameras
+  const auto v_poses = makePoses(15, 0.5, 0.9, 0.2);
+  for (const double motion : {0.001, 0.003, 0.01})
+  {
+    const std::string name = "target moved by " + std::to_string(static_cast<int>(1000. * motion)) + " mm";
+
+    std::mt19937                     gen(5);
+    std::normal_distribution<double> normal(0., 1.);
+    auto                             v_moved_poses = v_poses;
+    for (auto& T : v_moved_poses)
+      T.translation() += motion * Eigen::Vector3d(normal(gen), normal(gen), normal(gen)).normalized();
+
+    std::vector<Camera> v_cams;
+    v_cams.push_back(make_cam(cam0, Sophus::SE3d(), v_poses));
+    v_cams.push_back(make_cam(cam1, T_cam0_2_cam1, v_moved_poses));
+    const double f0 = v_cams[0].m_pcalib_params->m_fx, f1 = v_cams[1].m_pcalib_params->m_fx;
+    const auto   v_dist_std = v_cams[1].m_pdist_params->getDistParamsStd();
+
+    calibrator.runMultiCameraCalib(v_cams);
+    check(v_cams[1].m_is_registered && !v_cams[1].m_v_warnings.empty() && !v_cams[1].hasTransformationStd(), name + ": there is a warning and no uncertainty");
+    check(v_cams[0].m_pcalib_params->m_fx == f0 && v_cams[1].m_pcalib_params->m_fx == f1, name + ": the intrinsics are unchanged");
+    double max_diff = 0.;
+    for (size_t i = 0; i < v_dist_std.size(); ++i)
+      max_diff = std::max(max_diff, std::abs(v_cams[1].m_pdist_params->getDistParamsStd()[i] / v_dist_std[i] - 1.));
+    check(max_diff < 1e-9, name + ": the distortion std are unchanged");
+    checkNear(trans_err(v_cams[1], T_cam0_2_cam1), 0., 3000. * motion, name + ": translation error (mm)");
+  }
+
+  // cam1 is not synchronized, but has more image pairs with cam2 than cam0
+  {
+    auto v_other_poses = v_poses;
+    std::rotate(v_other_poses.begin(), v_other_poses.begin() + 1, v_other_poses.end());
+
+    std::vector<Camera> v_cams;
+    v_cams.push_back(make_cam(cam0, Sophus::SE3d(), std::vector<Sophus::SE3d>(v_poses.begin(), v_poses.begin() + 12)));
+    v_cams.push_back(make_cam(cam1, T_cam0_2_cam1, v_other_poses));
+    v_cams.push_back(make_cam(cam0, T_cam0_2_cam2, v_poses));
+    calibrator.runMultiCameraCalib(v_cams);
+    checkNear(trans_err(v_cams[2], T_cam0_2_cam2), 0., 1., "bad cam1: cam2 translation error (mm)");
+    check(v_cams[2].hasTransformationStd(), "bad cam1: cam2 has an uncertainty");
+    check(!v_cams[1].m_v_warnings.empty() && v_cams[1].m_v_warnings[0].find("most likely wrong") != std::string::npos && !v_cams[1].hasTransformationStd(),
+          "bad cam1: it has a warning and no uncertainty");
+  }
+
+  // The few views of cam1 almost face it, so its calibration alone is not accurate. The cameras are synchronized: the
+  // joint optimization must fix it.
+  for (const int seed : {1, 4})
+  {
+    std::mt19937                     gen(seed);
+    std::normal_distribution<double> normal(0., 1.);
+    auto                             v_frontal_poses = makePoses(15, 0.5, 0.9, 0.2);
+    for (int i = 0; i < 5; ++i)
+    {
+      const auto R = Sophus::SO3d::exp(Eigen::Vector3d(0.04 * normal(gen), 0.04 * normal(gen), 0.1 * normal(gen)));
+      const Eigen::Vector3d t(0.05 * normal(gen), 0.03 * normal(gen), 0.7 + 0.1 * normal(gen));
+      v_frontal_poses[i] = Sophus::SE3d(R, t - R * Eigen::Vector3d(0.5 * kCols * kSquare, 0.5 * kRows * kSquare, 0.));
+    }
+
+    std::vector<Camera> v_cams;
+    v_cams.push_back(make_cam(cam0, Sophus::SE3d(), v_frontal_poses));
+    v_cams.push_back(make_cam(cam1, T_cam0_2_cam1, std::vector<Sophus::SE3d>(v_frontal_poses.begin(), v_frontal_poses.begin() + 5)));
+    const double ini_err = std::abs(v_cams[1].m_pcalib_params->m_fx - cam1.f);
+    calibrator.runMultiCameraCalib(v_cams);
+    const std::string name = "frontal views " + std::to_string(seed);
+    checkNear(v_cams[1].m_pcalib_params->m_fx, cam1.f, 2., name + ": focal, off by " + std::to_string(ini_err) + " px with cam1 alone");
+    checkNear(trans_err(v_cams[1], T_cam0_2_cam1), 0., 2., name + ": translation error (mm)");
+    check(v_cams[1].m_v_warnings.empty() && v_cams[1].hasTransformationStd(), name + ": no warning");
+  }
 }
 
 // Each outlier is {view, corner}
@@ -703,6 +797,7 @@ main()
     testSmallTags(dir);
     testStereo(dir, config);
     testMultiCamera(dir, config);
+    testUnsynchronizedCameras(dir, config);
     testFisheye(dir, config);
   }
   catch (const std::exception& e)
