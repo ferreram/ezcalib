@@ -40,6 +40,10 @@ jobs:
           qt6-base-dev \
           libgl1-mesa-dev
 
+    # To test the extraction of the images of ROS bags from the GUI
+    - name: Install uv
+      uses: astral-sh/setup-uv@v10.4.2
+
     - name: Cache Ceres Solver
       id: cache-ceres
       uses: actions/cache@v4
@@ -121,6 +125,8 @@ jobs:
         make -j$(nproc)
         # The GUI is skipped if Qt is not found, which must not go unnoticed here
         test -x ezcalib_gui
+        # Same for the test that requires uv
+        test -x test_gui_ros_bags
 
     - name: Test
       run: |
@@ -186,3 +192,8 @@ jobs:
         code=0
         docker run --rm -e QT_QPA_PLATFORM=offscreen --entrypoint timeout ezcalib 5 ezcalib_gui || code=$?
         test "$code" -eq 124
+        # Any user must be able to run the scripts, without network
+        for ros in 1 2; do
+          docker run --rm --network none --user 1234:1234 --entrypoint uv ezcalib \
+            run --script /usr/local/share/ezcalib/scripts/extract_ros${ros}_bag.py --help
+        done

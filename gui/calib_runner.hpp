@@ -6,6 +6,9 @@
 #include <QStringList>
 #include <vector>
 
+// Command to type in a terminal to run the same program
+QString commandLine(const QString& _program, const QStringList& _args);
+
 // Runs the calibration with the ezcalib executable, i.e. exactly as from a terminal.
 // A new process is used for each calibration, so nothing is shared between two runs.
 class CalibRunner : public QObject

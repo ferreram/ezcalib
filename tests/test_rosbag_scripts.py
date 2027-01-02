@@ -187,6 +187,12 @@ class TestScripts(unittest.TestCase):
         self.assertIn("ERROR", self.extract(1, [self.dir / "missing.bag"], code=1))
         self.extract(1, [bag])
         self.assertIn("already contains images", self.extract(1, [bag], code=1))
+        self.extract(1, [bag], "--overwrite", topics=("/left",))
+        self.assertEqual((len(self.names(0)), len(self.names(1))), (20, 0))
+        # Never delete the files that do not come from the scripts
+        (self.out / "cam1" / "image.png").touch()
+        self.assertIn("other files", self.extract(1, [bag], "--overwrite", code=1))
+        self.assertEqual((len(self.names(0)), self.names(1)), (20, ["image.png"]))
 
         path = self.dir / "depth"
         writer = BagWriter(path, 1)
@@ -194,6 +200,22 @@ class TestScripts(unittest.TestCase):
         writer.bag.close()
         self.out = self.dir / "depth_out"
         self.assertIn("32FC1", self.extract(1, [path], topics=("/depth",), code=1))
+
+    def test_interrupted(self):
+        path = self.dir / "bag"
+        writer = BagWriter(path, 1)
+        img = np.random.default_rng(0).integers(0, 255, (1500, 2000, 3), np.uint8)
+        for i in range(30):
+            writer.write_raw("/left", START + i * PERIOD, img)
+        writer.bag.close()
+        process = subprocess.Popen([sys.executable, "-u", SCRIPTS / "extract_ros1_bag.py", path, "--topics", "/left",
+                                    "--output", self.out], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for line in process.stdout:
+            if line.startswith("  1 / 30"):
+                process.terminate()
+        process.stdout.close()
+        self.assertEqual(process.wait(), 1)
+        self.assertEqual(self.names(0), [])
 
     def test_encodings(self):
         bgr = np.full((8, 8, 3), BGR, np.uint8)

@@ -7,6 +7,8 @@ a camera never shifts the following ones.
 """
 
 import argparse
+import re
+import signal
 from contextlib import ExitStack
 import sys
 from collections import defaultdict
@@ -163,6 +165,7 @@ def parse_args(_description, _bag_help):
                         help="number of images per second to keep for each camera (default: all of them)")
     parser.add_argument("--bag-time", action="store_true",
                         help="use the time at which the messages were recorded instead of the timestamps of their headers")
+    parser.add_argument("--overwrite", action="store_true", help="delete the images of a previous extraction from the output folder")
     args = parser.parse_args()
 
     if args.topics and args.output is None:
@@ -255,6 +258,16 @@ def match_images(_v_stamps, _args):
     return v_groups
 
 
+def previous_images(_args):
+    """List the images written by a previous extraction: they would be mixed with the new ones."""
+    v_files = list(_args.output.glob("cam*/*"))
+    if any(not re.fullmatch(r"\d{19,}\.png", file.name) for file in v_files):
+        raise ValueError(f"the cam* folders of {_args.output} contain other files: use another folder")
+    if v_files and not _args.overwrite:
+        raise ValueError(f"{_args.output} already contains images: use another folder, or --overwrite to delete them")
+    return v_files
+
+
 def write_images(_v_readers, _args, _v_groups, _use_bag_time, _header_stamp, _deserialize):
     """Write the images of the groups. Returns the number of images written for each camera."""
     # Zero-padded, as EZCalib reads the images in alphabetical order. Always .png: the extensions must match too
@@ -281,7 +294,7 @@ def write_images(_v_readers, _args, _v_groups, _use_bag_time, _header_stamp, _de
         if not cv2.imwrite(str(v_folders[cam] / name), img):
             raise OSError(f"can not write {v_folders[cam] / name}")
         v_nb_written[cam] += 1
-        if sum(v_nb_written) % 500 == 0:
+        if sum(v_nb_written) % max(nb_total // 20, 1) == 0:
             print(f"  {sum(v_nb_written)} / {nb_total}")
 
     print("\nImages written:")
@@ -300,15 +313,21 @@ def extract(_args, _reader_class, _header_stamp, _deserialize):
             print(list_topics(v_readers))
             return
 
-        # Images of a previous extraction would be mixed with the new ones
-        if any(_args.output.glob("cam*/*")):
-            raise ValueError(f"{_args.output} already contains images: remove them or use another folder")
-
+        previous_images(_args)  # Fail early
         v_stamps, use_bag_time = read_stamps(v_readers, _args, _header_stamp)
         v_groups = match_images(v_stamps, _args)
         if _args.rate and v_groups:
             v_groups = limit_rate(v_groups, _args.rate)
-        v_nb_written = write_images(v_readers, _args, v_groups, use_bag_time, _header_stamp, _deserialize)
+        for file in previous_images(_args):
+            file.unlink()
+        try:
+            v_nb_written = write_images(v_readers, _args, v_groups, use_bag_time, _header_stamp, _deserialize)
+        except BaseException:
+            # Interrupted: an incomplete set of images could go unnoticed. The folders had no other image
+            _args.overwrite = True
+            for file in previous_images(_args):
+                file.unlink()
+            raise
         if 0 in v_nb_written:
             raise ValueError("no image written for some of the cameras")
 
@@ -321,7 +340,11 @@ def run(_description, _bag_help, _reader_class, _header_stamp, _deserialize):
     _deserialize: function that converts a serialized message, given its type
     """
     args = parse_args(_description, _bag_help)
+    # Stop as with Ctrl+C, to clean up
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         extract(args, _reader_class, _header_stamp, _deserialize)
     except (OSError, ValueError, Reader1Error, Reader2Error) as err:
         sys.exit(f"ERROR: {err}")
+    except KeyboardInterrupt:
+        sys.exit("\nInterrupted")

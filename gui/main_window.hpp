@@ -26,6 +26,7 @@ class QSlider;
 class QTableWidget;
 class QTabWidget;
 class QTextBrowser;
+class RosBagDialog;
 struct CornerSample;
 
 class MainWindow : public QMainWindow
@@ -42,6 +43,9 @@ public:
 
   // Returns an explanation if the calibration can not be started
   QString startCalibration();
+
+  // Dialog to extract the images from ROS bags, created at the first call
+  RosBagDialog* rosBagDialog();
 
   // Undistorts all the images of the current camera. Throws std::runtime_error on failure
   void exportUndistorted(const QString& _dir);
@@ -80,6 +84,7 @@ private:
 
   ConfigPanel*  m_config_panel;
   QWidget*      m_form;
+  RosBagDialog* m_ros_bag_dialog = nullptr;
   QLineEdit*    m_output_path;
   QPushButton * m_run, *m_cancel;
   QProgressBar* m_progress;
