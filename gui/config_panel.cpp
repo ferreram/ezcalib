@@ -115,6 +115,20 @@ ConfigPanel::ConfigPanel(QWidget* _parent)
   target_layout->addWidget(m_target_help);
   layout->addWidget(target_box);
 
+  m_multi_form     = new QWidget;
+  auto* multi_form = new QFormLayout(m_multi_form);
+  multi_form->setContentsMargins(0, 0, 0, 0);
+  m_refine_intrinsics = new QComboBox;
+  m_refine_intrinsics->setObjectName("refine_intrinsics");
+  m_refine_intrinsics->addItem("Default");
+  m_refine_intrinsics->addItem("From each camera alone", false);
+  m_refine_intrinsics->addItem("Refined all together", true);
+  m_refine_intrinsics->setToolTip(
+      "Intrinsics and distortion of the cameras. Refining them with all the cameras is usually more accurate.\n"
+      "Otherwise, only the transformations between the cameras are optimized, and their uncertainty is not given.");
+  multi_form->addRow("Intrinsics", m_refine_intrinsics);
+  layout->addWidget(m_multi_form);
+
   m_debug = new QCheckBox("Show the detections during the calibration");
   m_debug->setToolTip("Same as 'debug: 1' in the config file: each image is displayed for half a second.");
   layout->addWidget(m_debug);
@@ -200,6 +214,7 @@ ConfigPanel::addCamera(const CalibConfig::CameraConfig& _config)
 void
 ConfigPanel::updateCameraBoxes()
 {
+  m_multi_form->setVisible(m_v_cams.size() > 1);
   for (size_t i = 0; i < m_v_cams.size(); ++i)
   {
     auto& form = m_v_cams[i];
@@ -248,6 +263,8 @@ ConfigPanel::config() const
     config.adaptive_subpix_window = m_subpix_window->currentData().toBool();
   if (!m_subpix_ratio->text().isEmpty())
     config.subpix_window_ratio = m_subpix_ratio->text().toDouble();
+  if (m_refine_intrinsics->currentData().isValid())
+    config.refine_intrinsics = m_refine_intrinsics->currentData().toBool();
   config.debug = m_debug->isChecked();
   return config;
 }
@@ -276,6 +293,7 @@ ConfigPanel::setConfig(const CalibConfig& _config)
   m_subpix_ratio->clear();
   if (_config.subpix_window_ratio)
     setNumber(m_subpix_ratio, *_config.subpix_window_ratio);
+  m_refine_intrinsics->setCurrentIndex(!_config.refine_intrinsics ? 0 : *_config.refine_intrinsics ? 2 : 1);
   m_debug->setChecked(_config.debug);
   updateTargetForm();
   emit inputsChanged();

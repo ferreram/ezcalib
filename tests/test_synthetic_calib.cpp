@@ -503,6 +503,39 @@ testUnsynchronizedCameras(const fs::path& _dir, const std::string& _config)
     checkNear(trans_err(v_cams[1], T_cam0_2_cam1), 0., 3000. * motion, name + ": translation error (mm)");
   }
 
+  // Fixed intrinsics: only the transformation is optimized, and the cameras that do not match are still detected
+  {
+    const std::string fixed_config = (_dir / "fixed_intrinsics.yaml").string();
+    fs::copy_file(_config, fixed_config, fs::copy_options::overwrite_existing);
+    std::ofstream(fixed_config, std::ios::app) << "refine_intrinsics: 0\n";
+    EZCalibrator fixed_calibrator(fixed_config);
+
+    std::vector<Camera> v_cams;
+    v_cams.push_back(make_cam(cam0, Sophus::SE3d(), v_poses));
+    v_cams.push_back(make_cam(cam1, T_cam0_2_cam1, v_poses));
+    const auto get_params = [&] {
+      std::vector<double> v_params;
+      for (const auto& cam : v_cams)
+        for (const auto& v : {cam.m_pcalib_params->getParameters(), cam.m_pcalib_params->getParametersStd(), cam.m_pdist_params->getDistParameters(),
+                              cam.m_pdist_params->getDistParamsStd()})
+          v_params.insert(v_params.end(), v.begin(), v.end());
+      return v_params;
+    };
+    const auto v_ini_params = get_params();
+    fixed_calibrator.runMultiCameraCalib(v_cams);
+    check(get_params() == v_ini_params, "fixed intrinsics: the intrinsics, the distortion and their std are unchanged");
+    checkNear(trans_err(v_cams[1], T_cam0_2_cam1), 0., 1., "fixed intrinsics: translation error (mm)");
+    check(v_cams[1].m_v_warnings.empty() && !v_cams[1].hasTransformationStd(), "fixed intrinsics: no warning and no uncertainty");
+
+    calibrator.runMultiCameraCalib(v_cams);
+    check(get_params() != v_ini_params && v_cams[1].hasTransformationStd(), "refined intrinsics by default");
+
+    for (auto& frame : v_cams[1].m_v_calib_frames)
+      frame.m_img_name = imgName(std::stoi(frame.m_img_name.substr(2, 3)) + 1);
+    fixed_calibrator.runMultiCameraCalib(v_cams);
+    check(!v_cams[1].m_v_warnings.empty(), "fixed intrinsics: warning if the images are not synchronized");
+  }
+
   // cam1 is not synchronized, but has more image pairs with cam2 than cam0
   {
     auto v_other_poses = v_poses;

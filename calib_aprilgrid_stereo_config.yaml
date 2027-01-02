@@ -31,4 +31,8 @@ tag_space: 0.25 # ratio of size of tags wrt. size of space between tags.
 adaptive_subpix_window: 1
 subpix_window_ratio: 0.6 # lower for smaller windows (above 0.7, the corners get shifted)
 
+# Multi-camera calibration (optional): 1 (default) to refine the intrinsics and the distortion with all the cameras together,
+# 0 to keep the ones of each camera alone.
+refine_intrinsics: 1
+
 debug: 0

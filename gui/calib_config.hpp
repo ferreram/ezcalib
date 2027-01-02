@@ -30,6 +30,9 @@ struct CalibConfig
   std::optional<bool>   adaptive_subpix_window;
   std::optional<double> subpix_window_ratio;
 
+  // Optional as well, only for several cameras
+  std::optional<bool> refine_intrinsics;
+
   bool debug = false;
 
   // Explains what would prevent the calibration from running (empty if nothing does)

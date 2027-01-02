@@ -25,7 +25,8 @@ public:
   // Calibrate the camera from its current views
   void calibrateViews(Camera* _pcamera);
 
-  // Register the cameras with respect to cam0, and refine their calibration all together. The ones that can not
+  // Register the cameras with respect to cam0, and refine their calibration all together (except their intrinsics and
+  // distortion if refine_intrinsics is 0 in the config file). The ones that can not
   // be registered only get a warning and keep their calibration, see Camera::m_is_registered.
   void runMultiCameraCalib(std::vector<Camera>& _v_cameras);
 
@@ -121,4 +122,7 @@ private:
   std::unique_ptr<CalibDetector> m_pcalib_detector;
   
   bool m_debug_display;
+
+  // Whether the multi-camera calibration also optimizes the intrinsics and the distortion of the cameras
+  bool m_refine_intrinsics = true;
 };

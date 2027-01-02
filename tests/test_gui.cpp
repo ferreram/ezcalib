@@ -201,6 +201,30 @@ testOptionalSettings(const QString& _dir)
 }
 
 static void
+testRefineIntrinsics(const QString& _dir)
+{
+  CalibConfig config;
+  config.v_cameras.resize(2);
+
+  ConfigPanel panel;
+  const auto* combo = panel.findChild<QComboBox*>("refine_intrinsics");
+  for (const std::optional<bool>& refine : {std::optional<bool>(true), std::optional<bool>(false), std::optional<bool>()})
+  {
+    config.refine_intrinsics = refine;
+    config.save(_dir + "/refine_in.yaml");
+    panel.setConfig(CalibConfig::load(_dir + "/refine_in.yaml"));
+    panel.config().save(_dir + "/refine_out.yaml");
+    check(CalibConfig::load(_dir + "/refine_out.yaml").refine_intrinsics == refine
+              && readFile(_dir + "/refine_out.yaml").contains("\nrefine_intrinsics:") == refine.has_value(),
+          "the option to refine the intrinsics is kept by the GUI");
+  }
+  const bool is_shown = combo->isVisibleTo(&panel);
+  config.v_cameras.resize(1);
+  panel.setConfig(config);
+  check(is_shown && !combo->isVisibleTo(&panel), "the option to refine the intrinsics is only shown with several cameras");
+}
+
+static void
 testCalibration(const QString& _dir, const QString& _screenshots)
 {
   QDir(_dir).mkdir("left");
@@ -376,6 +400,7 @@ main(int argc, char* argv[])
   {
     testConfig(dir.path());
     testOptionalSettings(dir.path());
+    testRefineIntrinsics(dir.path());
     testCalibration(dir.path(), argc > 1 ? argv[1] : "");
   }
   catch (const std::exception& e)

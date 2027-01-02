@@ -970,6 +970,8 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
   std::cout << "     Ceres based Multi-Camera Calibration";
   std::cout << "\n=========================================\n";
 
+  std::cout << "\nIntrinsics and distortion: " << (m_refine_intrinsics ? "refined with all the cameras\n" : "fixed to the calibration of each camera\n");
+
   // Transformations with the calibration of each camera alone
   std::vector<bool> v_is_matched = registerCameras(_v_cameras, map_views);
 
@@ -996,7 +998,7 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
   // If some image pairs do not match, either the cameras are not synchronized, or the calibration of one of them alone
   // is not accurate enough, which the other ones can fix. Only keep the result in the second case: otherwise, the
   // calibration of each camera would be degraded.
-  if (!all_matched())
+  if (m_refine_intrinsics && !all_matched())
   {
     std::cout << "\nSome image pairs do not match: trying to optimize all the cameras together\n";
 
@@ -1439,6 +1441,13 @@ EZCalibrator::optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_
     problem.AddParameterBlock(v_pp_param[i].data(), v_pp_param[i].size());
     problem.AddParameterBlock(v_dist_param[i].data(), v_dist_param[i].size());
 
+    if (!m_refine_intrinsics)
+    {
+      problem.SetParameterBlockConstant(v_focal_param[i].data());
+      problem.SetParameterBlockConstant(v_pp_param[i].data());
+      problem.SetParameterBlockConstant(v_dist_param[i].data());
+    }
+
     // auto to handle LocalParametrization / Manifold changes in Ceres
     auto *local_param = new AutoDiffLocalLeftSE3();
     problem.AddParameterBlock(v_opt_Tcic0[i].data(), 7, local_param);
@@ -1526,6 +1535,13 @@ EZCalibrator::optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_
         updateViewErrors(cam, v_tgt_coords, *view.second);
       }
     }
+  }
+
+  // With fixed intrinsics, the uncertainty of the transformations would ignore the errors of the intrinsics, which
+  // are the main source of error: it would be far too optimistic. The one of the intrinsics is unchanged.
+  if (!m_refine_intrinsics)
+  {
+    return true;
   }
 
   std::vector<const double*> v_params;
@@ -1770,8 +1786,13 @@ EZCalibrator::checkRegistration(std::vector<Camera>& _v_cameras, const size_t _c
   {
     std::ostringstream warning;
     warning << "The image pairs of " << name << " do not match as well as the views of each camera alone (median error of "
-            << camera.m_pairs_med_err << " px): its transformation is likely inaccurate, and it is not used to refine the intrinsics. "
-            << "The cameras might not be exactly synchronized.";
+            << camera.m_pairs_med_err << " px): its transformation is likely inaccurate, and it is not optimized together with the other cameras. "
+            << "The cameras might not be exactly synchronized";
+    if (!m_refine_intrinsics)
+    {
+      warning << ", or their intrinsics might not be accurate enough (set refine_intrinsics to 1 to refine them)";
+    }
+    warning << ".";
     camera.addWarning(warning.str());
   }
 
@@ -1822,6 +1843,10 @@ EZCalibrator::setupCalibrationProblem(const std::string& _config_file_path)
   const std::string target_type = fsSettings["target_type"].string();
 
   m_debug_display = static_cast<int>(fsSettings["debug"]);
+
+  // Optional setting, only used with several cameras
+  const cv::FileNode node_refine_intrinsics = fsSettings["refine_intrinsics"];
+  m_refine_intrinsics = node_refine_intrinsics.empty() ? true : static_cast<int>(node_refine_intrinsics) != 0;
 
   if (target_type == "aprilgrid")
   {

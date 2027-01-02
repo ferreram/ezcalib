@@ -163,6 +163,12 @@ CalibConfig::save(const QString& _path) const
       text += "\nsubpix_window_ratio: " + toText(*subpix_window_ratio) + "\n";
     }
   }
+  if (refine_intrinsics)
+  {
+    text += "\n# With several cameras: 1 to refine the intrinsics and the distortion all together, 0 to keep the ones of each "
+            "camera alone";
+    text += "\nrefine_intrinsics: " + QString::number(*refine_intrinsics) + "\n";
+  }
   text += "\ndebug: " + QString::number(debug) + "\n";
 
   QSaveFile file(_path);
@@ -243,6 +249,9 @@ CalibConfig::load(const QString& _path)
       if (!ratio.empty())
         config.subpix_window_ratio = ratio.real();
     }
+    const cv::FileNode refine = file["refine_intrinsics"];
+    if (!refine.empty())
+      config.refine_intrinsics = static_cast<int>(refine) != 0;
     config.debug = static_cast<int>(file["debug"]) != 0;
 
     return config;
