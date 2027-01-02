@@ -895,11 +895,15 @@ testBlurryImages(const fs::path& _dir, const std::string& _config)
     check(all_cam.m_v_calib_frames.size() >= 13, name + ": the target is detected in " + std::to_string(all_cam.m_v_calib_frames.size()) + " images");
 
     const Camera measured_cam = calibrate(base_config, "max_blur: 100\n", images, log);
-    const double ref_spread = measured_cam.m_v_calib_frames[0].m_edge_spread;
-    double       mean_err = 0.; // The motion is not uniform over the target, so the blur is only known approximately
+    // Blurs given by the log. The motion is not uniform over the target, so they are only known approximately.
+    double mean_err = 0.;
     for (const auto& frame : measured_cam.m_v_calib_frames)
-      mean_err += std::abs(computeMotionBlur(frame.m_edge_spread, ref_spread) - v_lengths[std::stoi(frame.m_img_name.substr(2, 3))])
-                  / measured_cam.m_v_calib_frames.size();
+    {
+      const std::string prefix = "\nBlur: " + frame.m_img_name + " (";
+      const size_t      pos = log.find(prefix);
+      const double      blur = pos == std::string::npos ? 1e3 : std::atof(log.c_str() + pos + prefix.size());
+      mean_err += std::abs(blur - v_lengths[std::stoi(frame.m_img_name.substr(2, 3))]) / measured_cam.m_v_calib_frames.size();
+    }
     checkNear(mean_err, 0., 1., name + ": mean error of the measured blur (px)");
     check(measured_cam.m_v_calib_frames.size() == all_cam.m_v_calib_frames.size(), name + ": all the images are kept with a high max_blur");
 
