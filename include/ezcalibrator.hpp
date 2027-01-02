@@ -36,6 +36,10 @@ private:
 
   bool processImage(const cv::Mat& _in_img, const std::string &_img_name = "", const double _timestamp = -1.);
 
+  // Remove the views that are more blurry than m_max_blur, compared to the sharpest ones of the camera.
+  // Returns a warning if some of them had to be kept (empty otherwise).
+  std::string rejectBlurryViews();
+
   // Set the initial focal from the ones estimated in each view
   void initFocalFromViews();
 
@@ -125,4 +129,7 @@ private:
 
   // Whether the multi-camera calibration also optimizes the intrinsics and the distortion of the cameras
   bool m_refine_intrinsics = true;
+
+  // Maximum blur of the images, as the length of a motion (in pixels). The blur is not measured if it is 0.
+  double m_max_blur = 0.;
 };

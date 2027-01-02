@@ -95,6 +95,25 @@ public:
     return m_vtgt_coords;
   }
 
+  // Outer edges of the tags
+  std::vector<TargetEdge>
+  getTargetEdges() const
+  {
+    // Stay within the black border of the tag and the space between the tags
+    const double clear_ratio = 0.8 * std::min(kTagBorder, m_tag_space);
+
+    std::vector<TargetEdge> v_edges;
+    v_edges.reserve(4*m_nb_tags);
+    for (int tag = 0; tag < m_nb_tags; ++tag)
+    {
+      for (int i = 0; i < 4; ++i)
+      {
+        v_edges.push_back({4*tag + i, 4*tag + (i+1) % 4, 4*tag + (i+3) % 4, i % 2, clear_ratio});
+      }
+    }
+    return v_edges;
+  }
+
   void
   displayInfo() const
   {

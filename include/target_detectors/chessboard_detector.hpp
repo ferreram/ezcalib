@@ -55,6 +55,41 @@ public:
     return m_vtgt_coords;
   }
 
+  // Edges of the squares between the inner corners
+  std::vector<TargetEdge>
+  getTargetEdges() const
+  {
+    const int nb_rows = m_cv_board_pattern_size.height, nb_cols = m_cv_board_pattern_size.width;
+
+    // Half of a square on each side, as the next edge is at the distance of the side corner
+    constexpr double kClearRatio = 0.5;
+
+    std::vector<TargetEdge> v_edges;
+    if (nb_rows < 2 || nb_cols < 2)
+    {
+      return v_edges;
+    }
+
+    for (int r = 0; r < nb_rows; ++r)
+    {
+      for (int c = 0; c < nb_cols; ++c)
+      {
+        const int id = r * nb_cols + c;
+        const int next_row = r+1 < nb_rows ? id + nb_cols : id - nb_cols;
+        const int next_col = c+1 < nb_cols ? id + 1 : id - 1;
+        if (c+1 < nb_cols)
+        {
+          v_edges.push_back({id, next_col, next_row, 0, kClearRatio});
+        }
+        if (r+1 < nb_rows)
+        {
+          v_edges.push_back({id, next_row, next_col, 1, kClearRatio});
+        }
+      }
+    }
+    return v_edges;
+  }
+
   void
   displayInfo() const
   {

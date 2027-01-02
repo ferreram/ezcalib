@@ -31,6 +31,9 @@ struct CalibFrame
   // Focal (in pixels) estimated from this view only, along with its initial pose. Not set if negative.
   double m_ini_focal = -1.;
 
+  // Spread (in pixels) of the edges of the target in the image, see measureEdgeSpread(). Not measured if negative.
+  double m_edge_spread = -1.;
+
   // A view is badly fitted if its median reprojection error (in pixels) is above this threshold.
   // The median is used so that a few outliers do not reject a good view.
   static constexpr double kMaxMedErr = 1.;

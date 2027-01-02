@@ -225,6 +225,22 @@ testRefineIntrinsics(const QString& _dir)
 }
 
 static void
+testMaxBlur(const QString& _dir)
+{
+  CalibConfig config;
+  ConfigPanel panel;
+  for (const std::optional<double>& blur : {std::optional<double>(3.5), std::optional<double>(0.), std::optional<double>()})
+  {
+    config.max_blur = blur;
+    config.save(_dir + "/blur_in.yaml");
+    panel.setConfig(CalibConfig::load(_dir + "/blur_in.yaml"));
+    panel.config().save(_dir + "/blur_out.yaml");
+    check(CalibConfig::load(_dir + "/blur_out.yaml").max_blur == blur && readFile(_dir + "/blur_out.yaml").contains("\nmax_blur:") == blur.has_value(),
+          "the maximum blur is kept by the GUI");
+  }
+}
+
+static void
 testCalibration(const QString& _dir, const QString& _screenshots)
 {
   QDir(_dir).mkdir("left");
@@ -383,6 +399,25 @@ testCalibration(const QString& _dir, const QString& _screenshots)
     window.grab().save(_screenshots + "/partial.png");
   }
 
+  // One image of the second camera is blurred by a motion of 9 px along x
+  const std::string blurry_path = (_dir + "/right/im007.png").toStdString();
+  cv::Mat           blurry      = cv::imread(blurry_path, cv::IMREAD_GRAYSCALE);
+  cv::blur(blurry, blurry, cv::Size(9, 1));
+  cv::imwrite(blurry_path, blurry);
+  config.v_cameras.erase(config.v_cameras.begin() + 1);
+  config.max_blur = 3.5;
+  config.save(_dir + "/blurry_config.yaml");
+  window.openConfig(_dir + "/blurry_config.yaml");
+  window.setOutputPath(_dir + "/blurry_calib.yaml");
+  check(window.startCalibration().isEmpty() && waitForCalibration(window), "the calibration succeeds with a blurry image");
+  cam_list->setCurrentIndex(0);
+  const QString cam0_status = status(7);
+  cam_list->setCurrentIndex(1);
+  check(cam0_status == "Good" && status(7) == "Too blurry" && status(6) == "Good" && status(4) == "No target found",
+        "the GUI shows the blurry image, which is only rejected for its camera");
+  if (!_screenshots.isEmpty())
+    window.grab().save(_screenshots + "/blurry.png");
+
   config.v_cameras.resize(1);
   config.v_cameras[0].images_folder = _dir + "/empty";
   config.save(_dir + "/bad_config.yaml");
@@ -401,6 +436,7 @@ main(int argc, char* argv[])
     testConfig(dir.path());
     testOptionalSettings(dir.path());
     testRefineIntrinsics(dir.path());
+    testMaxBlur(dir.path());
     testCalibration(dir.path(), argc > 1 ? argv[1] : "");
   }
   catch (const std::exception& e)

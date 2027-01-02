@@ -33,6 +33,9 @@ struct CalibConfig
   // Optional as well, only for several cameras
   std::optional<bool> refine_intrinsics;
 
+  // Maximum blur of the images (in pixels). All of them are used if it is 0 or not set.
+  std::optional<double> max_blur;
+
   bool debug = false;
 
   // Explains what would prevent the calibration from running (empty if nothing does)

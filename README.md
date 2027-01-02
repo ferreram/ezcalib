@@ -48,6 +48,10 @@ With an AprilGrid, the corner refinement window is adapted to the size of each t
 
 The initial focal is estimated from the views of the target. `prior_fov` is only used when this fails, so a rough value is enough. Tilt the target in some of the views: the focal can not be estimated if it always faces the camera.
 
+The images blurred by a motion can degrade the calibration a lot, even if the target is detected and the errors stay below 1 px. Set `max_blur: 3.5` in the config file to leave them out. The blur is measured on the edges of the target, as the length in pixels of the motion that gives it, compared to the sharpest images of the same camera: the log lists it for each image. At least 5 images per camera are kept, with a warning if they are too blurry. By default, all the images are used.
+- Do not use a much lower value: below about 3 px, losing views is usually worse than the blur
+- The images that are out of focus are also rejected, although they degrade the calibration less
+
 For multi-camera setups, we exepect as input one folder per camera with the same image names for images taken simultaneously. 
 For instance, for a stereo setup you must provide:
 

@@ -129,6 +129,17 @@ ConfigPanel::ConfigPanel(QWidget* _parent)
   multi_form->addRow("Intrinsics", m_refine_intrinsics);
   layout->addWidget(m_multi_form);
 
+  auto* blur_form = new QFormLayout;
+  m_max_blur      = makeNumberEdit();
+  m_max_blur->setObjectName("max_blur");
+  m_max_blur->setPlaceholderText("All the images are used");
+  m_max_blur->setToolTip(
+      "The images with a higher blur are not used, e.g. because the target or the camera was moving.\n"
+      "It is the length of the motion in pixels, compared to the sharpest images of the camera. 3.5 is a good value.\n"
+      "The log gives the blur of each image.");
+  blur_form->addRow("Maximum blur (px)", m_max_blur);
+  layout->addLayout(blur_form);
+
   m_debug = new QCheckBox("Show the detections during the calibration");
   m_debug->setToolTip("Same as 'debug: 1' in the config file: each image is displayed for half a second.");
   layout->addWidget(m_debug);
@@ -265,6 +276,8 @@ ConfigPanel::config() const
     config.subpix_window_ratio = m_subpix_ratio->text().toDouble();
   if (m_refine_intrinsics->currentData().isValid())
     config.refine_intrinsics = m_refine_intrinsics->currentData().toBool();
+  if (!m_max_blur->text().isEmpty())
+    config.max_blur = m_max_blur->text().toDouble();
   config.debug = m_debug->isChecked();
   return config;
 }
@@ -294,6 +307,9 @@ ConfigPanel::setConfig(const CalibConfig& _config)
   if (_config.subpix_window_ratio)
     setNumber(m_subpix_ratio, *_config.subpix_window_ratio);
   m_refine_intrinsics->setCurrentIndex(!_config.refine_intrinsics ? 0 : *_config.refine_intrinsics ? 2 : 1);
+  m_max_blur->clear();
+  if (_config.max_blur)
+    setNumber(m_max_blur, *_config.max_blur);
   m_debug->setChecked(_config.debug);
   updateTargetForm();
   emit inputsChanged();

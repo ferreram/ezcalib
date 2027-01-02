@@ -98,6 +98,7 @@ CalibRunner::start(const QStringList& _args, const std::vector<QStringList>& _v_
   m_cam       = 0;
   m_v_images  = _v_images;
   m_v_detected.assign(_v_images.size(), {});
+  m_v_blurry.assign(_v_images.size(), {});
 
   m_process.start(executablePath(), _args);
 }
@@ -120,6 +121,10 @@ CalibRunner::missingViewReason(const int _cam, const QString& _img) const
   if (it == m_v_detected[_cam].end())
   {
     return "Skipped";
+  }
+  if (m_v_blurry[_cam].contains(_img))
+  {
+    return "Too blurry";
   }
   return *it ? "No pose found" : "No target found";
 }
@@ -155,6 +160,7 @@ CalibRunner::parseLine(const QString& _line)
 {
   static const QString kCamera   = "Calibrating camera #";
   static const QString kAddImage = "Adding image : ";
+  static const QString kBlurry   = "Too blurry: ";
 
   const int nb_cams = static_cast<int>(m_v_images.size());
 
@@ -180,6 +186,11 @@ CalibRunner::parseLine(const QString& _line)
   else if (_line.startsWith("No target detected!"))
   {
     m_v_detected[m_cam].insert(m_img, false);
+  }
+  else if (_line.startsWith(kBlurry))
+  {
+    // Followed by the blur, in parentheses
+    m_v_blurry[m_cam] << _line.mid(kBlurry.size(), _line.lastIndexOf(" (") - kBlurry.size());
   }
   else if (_line.contains("Ceres based Calibration Optimization"))
   {

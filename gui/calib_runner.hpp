@@ -53,4 +53,7 @@ private:
 
   // For each camera, whether the target was detected in the processed images
   std::vector<QHash<QString, bool>> m_v_detected;
+
+  // For each camera, images that were rejected because of their blur
+  std::vector<QStringList> m_v_blurry;
 };

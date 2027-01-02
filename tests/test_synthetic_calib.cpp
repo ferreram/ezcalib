@@ -787,6 +787,148 @@ testSmallTags(const fs::path& _dir)
   checkThrows([&] { EZCalibrator calibrator(config); }, "subpix_window_ratio rejected: 0");
 }
 
+// Image taken while the target moves, by _length px on average
+static cv::Mat
+renderMotion(const TrueCam& _cam, const std::vector<cv::Point2d>& _v_rays, const Sophus::SE3d& _T, const Eigen::Vector3d& _center, const double _length,
+             std::mt19937& _gen, cv::RNG& _rng, const std::function<float(double, double)>& _color)
+{
+  std::normal_distribution<double> normal(0., 1.);
+  Eigen::Matrix<double, 6, 1>      motion;
+  for (int i = 0; i < 6; ++i)
+    motion[i] = (i < 3 ? 0.1 : 0.25) * normal(_gen);
+
+  // Around the center of the target
+  const Sophus::SE3d T_center(Sophus::SO3d(), _T * _center);
+  const auto         move = [&](const double _time) { return T_center * Sophus::SE3d::exp(_time * motion) * T_center.inverse() * _T; };
+
+  const auto project = [&](const double _time) {
+    std::vector<cv::Point3d> v_pts;
+    std::vector<cv::Point2d> v_px;
+    for (const double x : {0., 1., 2.})
+      for (const double y : {0., 1., 2.})
+      {
+        const Eigen::Vector3d pt = move(_time) * Eigen::Vector3d(x * _center[0], y * _center[1], 0.);
+        v_pts.emplace_back(pt[0], pt[1], pt[2]);
+      }
+    const cv::Vec3d zero(0., 0., 0.);
+    cv::projectPoints(v_pts, zero, zero, cv::Matx33d(_cam.f, 0., _cam.cx, 0., _cam.f, _cam.cy, 0., 0., 1.), _cam.dist, v_px);
+    return v_px;
+  };
+  const auto v_start = project(-0.005), v_end = project(0.005);
+  double     speed = 0.;
+  for (size_t i = 0; i < v_start.size(); ++i)
+    speed += cv::norm(v_end[i] - v_start[i]) / (0.01 * v_start.size());
+
+  const int nb = std::max(1, static_cast<int>(std::ceil(1.5 * _length)));
+  cv::Mat   sum(_cam.size, CV_32F, cv::Scalar(0.));
+  for (int i = 0; i < nb; ++i)
+  {
+    cv::Mat img;
+    render(_cam, _v_rays, move(_length / speed * ((i + 0.5) / nb - 0.5)), _rng, _color).convertTo(img, CV_32F);
+    sum += img;
+  }
+
+  // The average has less noise than a single image
+  cv::Mat noise(_cam.size, CV_32F), img;
+  _rng.fill(noise, cv::RNG::NORMAL, 0., 2. * std::sqrt(1. - 1. / nb));
+  cv::Mat(sum / nb + noise).convertTo(img, CV_8U);
+  return img;
+}
+
+// The images taken while the target moves quickly must be rejected, and the other ones must not
+static void
+testBlurryImages(const fs::path& _dir, const std::string& _config)
+{
+  const TrueCam ref{{800, 500}, 440., 408., 244., {-0.28, 0.07, 0.0005, -0.0003}, false};
+  const auto    v_rays = computeRays(ref);
+  const auto    v_poses = makePoses(14, 0.5, 0.8, 0.2);
+
+  const std::string april_config = (_dir / "blur_aprilgrid.yaml").string();
+  std::ofstream(april_config) << "%YAML 1.0\n---\ntarget_type: \"aprilgrid\"\ntarget_nb_rows: " << kTagRows << "\ntarget_nb_cols: " << kTagCols
+                              << "\ntag_size: " << kTagSize << "\ntag_space: " << kTagSpace << "\ndebug: 0\n";
+
+  // Runs the calibration, with its log
+  const auto calibrate = [&](const std::string& _base_config, const std::string& _option, const fs::path& _images, std::string& _log) {
+    const std::string config = (_dir / "blur.yaml").string();
+    fs::copy_file(_base_config, config, fs::copy_options::overwrite_existing);
+    std::ofstream(config, std::ios::app) << _option;
+
+    std::ostringstream log;
+    std::streambuf*    p_cout_buf = std::cout.rdbuf(log.rdbuf());
+    Camera             cam(_images.string(), true, "radtan4", 70.);
+    try
+    {
+      EZCalibrator(config).runCalibration(&cam, false);
+    }
+    catch (...)
+    {
+      std::cout.rdbuf(p_cout_buf);
+      throw;
+    }
+    std::cout.rdbuf(p_cout_buf);
+    _log = log.str();
+    return cam;
+  };
+
+  for (const bool is_april : {false, true})
+  {
+    const std::string     name = is_april ? "blurry aprilgrid" : "blurry chessboard", base_config = is_april ? april_config : _config;
+    const fs::path        images = _dir / (is_april ? "blur_aprilgrid" : "blur_chessboard");
+    const Sophus::SE3d    offset(Sophus::SO3d(), is_april ? Eigen::Vector3d(0.12, 0.28, 0.) : Eigen::Vector3d(0., 0., 0.));
+    const Eigen::Vector3d center = is_april ? Eigen::Vector3d(0.18, -0.08, 0.) : Eigen::Vector3d(0.5 * kCols * kSquare, 0.5 * kRows * kSquare, 0.);
+
+    fs::create_directories(images);
+    std::mt19937        gen(3);
+    cv::RNG             rng(7);
+    std::vector<double> v_lengths;
+    for (size_t i = 0; i < v_poses.size(); ++i)
+    {
+      v_lengths.push_back(i % 3 == 2 ? 6. : i % 3 == 1 ? 1.5 : 0.);
+      const cv::Mat img = renderMotion(ref, v_rays, v_poses[i] * offset, center, v_lengths.back(), gen, rng,
+                                       is_april ? aprilgridColor : chessboardColor);
+      cv::imwrite((images / imgName(i)).string(), img);
+    }
+
+    std::string  log;
+    const Camera all_cam = calibrate(base_config, "", images, log);
+    check(log.find("lurry: ") == std::string::npos && all_cam.m_v_calib_frames[0].m_edge_spread < 0., name + ": not measured by default");
+    check(all_cam.m_v_calib_frames.size() >= 13, name + ": the target is detected in " + std::to_string(all_cam.m_v_calib_frames.size()) + " images");
+
+    const Camera measured_cam = calibrate(base_config, "max_blur: 100\n", images, log);
+    // Blurs given by the log. The motion is not uniform over the target, so they are only known approximately.
+    double mean_err = 0.;
+    for (const auto& frame : measured_cam.m_v_calib_frames)
+    {
+      const std::string prefix = "\nBlur: " + frame.m_img_name + " (";
+      const size_t      pos = log.find(prefix);
+      const double      blur = pos == std::string::npos ? 1e3 : std::atof(log.c_str() + pos + prefix.size());
+      mean_err += std::abs(blur - v_lengths[std::stoi(frame.m_img_name.substr(2, 3))]) / measured_cam.m_v_calib_frames.size();
+    }
+    checkNear(mean_err, 0., 1., name + ": mean error of the measured blur (px)");
+    check(measured_cam.m_v_calib_frames.size() == all_cam.m_v_calib_frames.size(), name + ": all the images are kept with a high max_blur");
+
+    const Camera sharp_cam = calibrate(base_config, "max_blur: 3.5\n", images, log);
+    size_t       nb_blurry = 0;
+    for (const auto& frame : sharp_cam.m_v_calib_frames)
+      nb_blurry += v_lengths[std::stoi(frame.m_img_name.substr(2, 3))] > 3.5;
+    check(nb_blurry == 0 && sharp_cam.m_v_calib_frames.size() == 10 && sharp_cam.m_v_warnings.empty(), name + ": only the blurry images are rejected");
+    check(log.find("Too blurry: im002.png (") != std::string::npos && log.find("\nBlur: im000.png (") != std::string::npos, name + ": the log gives the blur");
+    checkCamera(sharp_cam, ref, is_april ? 1. : 0.6, name);
+
+    // Only 2 sharp images: some of the blurry ones are needed
+    for (size_t i = 0; i < v_poses.size(); ++i)
+      if (v_lengths[i] < 3.5 && i > 1)
+        fs::remove(images / imgName(i));
+    const Camera few_cam = calibrate(base_config, "max_blur: 3.5\n", images, log);
+    check(few_cam.m_v_calib_frames.size() == 5 && few_cam.m_v_calib_frames[0].m_img_name == imgName(0) && few_cam.m_v_calib_frames[1].m_img_name == imgName(1),
+          name + ": enough images are kept, starting with the sharp ones");
+    check(!few_cam.m_v_warnings.empty() && few_cam.m_v_warnings.back().find("Only 2 images with a blur below 3.5 px") == 0, name + ": warning if there are not enough sharp images");
+  }
+
+  std::string log;
+  checkThrows([&] { calibrate(_config, "max_blur: -1\n", _dir / "blur_chessboard", log); }, "max_blur rejected: -1");
+}
+
 static void
 testBadInputs(const fs::path& _dir, const std::string& _config)
 {
@@ -828,6 +970,7 @@ main()
     testPoseRecovery(dir, config);
     testWrongPriorFov(dir, config);
     testSmallTags(dir);
+    testBlurryImages(dir, config);
     testStereo(dir, config);
     testMultiCamera(dir, config);
     testUnsynchronizedCameras(dir, config);

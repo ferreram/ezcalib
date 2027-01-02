@@ -29,4 +29,8 @@ square_size: 0.05
 # 0 to keep the ones of each camera alone.
 refine_intrinsics: 1
 
+# Maximum blur of the images (optional), as the length of a motion in pixels: the images above it are not used.
+# 0 (default) to use all the images, 3.5 is a good value to reject the ones that degrade the calibration.
+max_blur: 0
+
 debug: 0
