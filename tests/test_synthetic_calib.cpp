@@ -9,6 +9,7 @@
 #include <functional>
 #include <random>
 #include <set>
+#include <sstream>
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -297,6 +298,26 @@ makeCamera(const fs::path& _dir, const TrueCam& _ref, EZCalibrator& _calibrator,
   return cam;
 }
 
+// Calibrate the camera and check the content of the log
+static void
+calibrateAndCheckLog(EZCalibrator& _calibrator, Camera& _cam, const std::string& _expected_log, const std::string& _name)
+{
+  std::ostringstream log;
+  std::streambuf*    p_cout_buf = std::cout.rdbuf(log.rdbuf());
+  try
+  {
+    _calibrator.calibrateViews(&_cam);
+  }
+  catch (...)
+  {
+    std::cout.rdbuf(p_cout_buf);
+    throw;
+  }
+  std::cout.rdbuf(p_cout_buf);
+  std::cout << log.str();
+  check(log.str().find(_expected_log) != std::string::npos, _name + ": log contains \"" + _expected_log + "\"");
+}
+
 // Each outlier is {view, corner}
 static void
 testOutliers(const fs::path& _dir, const std::string& _config, const std::vector<std::pair<int, int>>& _v_outliers, const std::string& _name)
@@ -315,7 +336,10 @@ testOutliers(const fs::path& _dir, const std::string& _config, const std::vector
     ++v_nb_outliers[outlier.first];
   }
   Camera cam = makeCamera(_dir, ref, calibrator, v_corners);
-  calibrator.calibrateViews(&cam);
+  const size_t nb_corners = v_corners.size() * v_corners[0].size();
+  calibrateAndCheckLog(calibrator, cam,
+                       "Final Obs used: " + std::to_string(nb_corners - _v_outliers.size()) + " out of " + std::to_string(nb_corners) + " corners, 15 out of 15 views",
+                       _name);
 
   for (size_t i = 0; i < v_corners.size(); ++i)
   {
@@ -345,7 +369,7 @@ testPoseRecovery(const fs::path& _dir, const std::string& _config)
   auto& v_px = cam.m_v_calib_frames[9].m_v_corners_px;
   std::shuffle(v_px.begin(), v_px.end(), std::mt19937(5));
 
-  calibrator.calibrateViews(&cam);
+  calibrateAndCheckLog(calibrator, cam, "Final Obs used: 924 out of 990 corners, 14 out of 15 views", "pose recovery");
 
   // The initial pose of im011 ignores the distortion and is too wrong for the optimization to converge:
   // it has to be recomputed

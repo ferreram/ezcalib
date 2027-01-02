@@ -41,6 +41,18 @@ printErrorStats(const std::string& _label, std::vector<double> _v_err)
             << "  (" << nb_inliers << " out of " << _v_err.size() << " corners below 1 px)\n";
 }
 
+// Reprojection error (in pixels) of a corner with the current calibration
+double
+computeCornerError(const Camera& _camera, const Eigen::Vector3d& _tgt_coord, const CalibFrame& _calib_frame, const size_t _corner_id)
+{
+  const cv::Point2f& corner = _calib_frame.m_v_corners_px[_corner_id];
+
+  const Eigen::Vector2d dist_cam_pt = _camera.m_pdist_params->distortCamPoint(_calib_frame.m_T_world_2_cam * _tgt_coord);
+  const Eigen::Vector2d px_proj = _camera.m_pcalib_params->projCamToImage(dist_cam_pt);
+
+  return (Eigen::Vector2d(corner.x, corner.y) - px_proj).norm();
+}
+
 // Update the errors of the view from the current calibration, and return the error of each of its corners
 std::vector<double>
 updateViewErrors(const Camera& _camera, const std::vector<Eigen::Vector3d>& _v_tgt_coords, CalibFrame& _calib_frame)
@@ -59,10 +71,7 @@ updateViewErrors(const Camera& _camera, const std::vector<Eigen::Vector3d>& _v_t
       continue;
     }
 
-    const Eigen::Vector2d dist_cam_pt = _camera.m_pdist_params->distortCamPoint(_calib_frame.m_T_world_2_cam * _v_tgt_coords[j]);
-    const Eigen::Vector2d px_proj = _camera.m_pcalib_params->projCamToImage(dist_cam_pt);
-
-    const double err = (Eigen::Vector2d(corner.x, corner.y) - px_proj).norm();
+    const double err = computeCornerError(_camera, _v_tgt_coords[j], _calib_frame, j);
     v_err.push_back(err);
     sum_sq_err += err * err;
     _calib_frame.nb_outliers += err > kOutlierErr;
@@ -448,12 +457,22 @@ EZCalibrator::refineCalibration()
   std::vector<double> vini_err;
   vini_err.reserve(nb_residuals);
 
+  // Views and corners used in this last pass
+  std::vector<std::pair<const CalibFrame*, size_t>> v_used_corners;
+  v_used_corners.reserve(nb_residuals);
+  size_t nb_used_views = 0ul;
+  size_t nb_corners = 0ul;
+
   for (auto& calib_frame : m_pcamera->m_v_calib_frames)
   {
+    nb_corners += std::count_if(calib_frame.m_v_corners_px.begin(), calib_frame.m_v_corners_px.end(),
+                                [&](const cv::Point2f& _px) { return m_pcamera->m_pcalib_params->isPointInImage(_px.x, _px.y); });
+
     if (!calib_frame.isWellFitted())
     {
       continue;
     }
+    ++nb_used_views;
 
     // auto to handle LocalParametrization / Manifold changes in Ceres
     auto *local_param = new AutoDiffLocalLeftSE3();
@@ -470,19 +489,16 @@ EZCalibrator::refineCalibration()
         continue;
       }
 
-      const Eigen::Vector2d px_obs(calib_frame.m_v_corners_px[j].x,calib_frame.m_v_corners_px[j].y);
-      const Eigen::Vector2d dist_cam_pt = m_pcamera->m_pdist_params->distortCamPoint(calib_frame.m_T_world_2_cam * v_tgt_coords[j]);
-      const Eigen::Vector2d px_proj = m_pcamera->m_pcalib_params->projCamToImage(dist_cam_pt);
-
       // The robust loss only limits the effect of the outliers, and many of them in
       // a view would still bias the calibration: do not use them in this last pass
-      const double err = (px_obs - px_proj).norm();
+      const double err = computeCornerError(*m_pcamera, v_tgt_coords[j], calib_frame, j);
       if (err > max_corner_err)
       {
         continue;
       }
 
       vini_err.push_back(err);
+      v_used_corners.emplace_back(&calib_frame, j);
 
       ceres::CostFunction* f = 
           m_pcamera->m_pdist_params->createCeresCostFunction(calib_frame.m_v_corners_px[j].x, 
@@ -545,6 +561,18 @@ EZCalibrator::refineCalibration()
 
   printErrorStats("Ini Obs", vini_err);
   printErrorStats("Opt Obs", vopt_err);
+
+  // Results without the outliers, along with what was excluded to get them
+  std::vector<double> vfinal_err;
+  vfinal_err.reserve(v_used_corners.size());
+  for (const auto& corner : v_used_corners)
+  {
+    vfinal_err.push_back(computeCornerError(*m_pcamera, v_tgt_coords[corner.second], *corner.first, corner.second));
+  }
+  printErrorStats("Final Obs", vfinal_err);
+  std::cout << "Final Obs used: " << v_used_corners.size() << " out of " << nb_corners << " corners, "
+            << nb_used_views << " out of " << nb_views << " views\n";
+
   printViewsToCheck(m_pcamera->m_v_calib_frames);
 
   estimateUncertainties(problem, summary, vopt_err, opt_focal_param, opt_pp_param, opt_dist_param);
