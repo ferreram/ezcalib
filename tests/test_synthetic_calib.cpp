@@ -499,7 +499,7 @@ testSmallTags(const fs::path& _dir)
     }
 
     const double      bad_ratio = nb_corners > 0 ? static_cast<double>(nb_bad_corners) / nb_corners : 1.;
-    const bool        adaptive = option.find(": 1") != std::string::npos;
+    const bool        adaptive = option.find(": 0") == std::string::npos;
     const std::string name = std::string("small tags, ") + (option.empty() ? "default" : adaptive ? "adaptive" : "fixed") + " window: ";
     check(nb_corners > 400, name + std::to_string(nb_corners) + " corners detected");
     check(adaptive ? bad_ratio < 0.02 : bad_ratio > 0.2, name + std::to_string(100. * bad_ratio) + "% of the corners are off by more than 0.5 px");

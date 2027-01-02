@@ -1006,7 +1006,7 @@ EZCalibrator::setupCalibrationProblem(const std::string& _config_file_path)
     const cv::FileNode node_adaptive = fsSettings["adaptive_subpix_window"];
     const cv::FileNode node_ratio = fsSettings["subpix_window_ratio"];
 
-    const bool adaptive_subpix_window = node_adaptive.empty() ? false : static_cast<int>(node_adaptive) != 0;
+    const bool adaptive_subpix_window = node_adaptive.empty() ? true : static_cast<int>(node_adaptive) != 0;
     const double subpix_window_ratio = node_ratio.empty() ? AprilTagCalibDetector::kDefaultSubpixWindowRatio : node_ratio.real();
 
     m_pcalib_detector = std::make_unique<AprilTagCalibDetector>(nb_rows,

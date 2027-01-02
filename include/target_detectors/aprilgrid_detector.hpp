@@ -19,7 +19,7 @@ public:
                         const double _tag_size,
                         const double _tag_space,
                         const bool _debug_display,
-                        const bool _adaptive_subpix_window = false,
+                        const bool _adaptive_subpix_window = true,
                         const double _subpix_window_ratio = kDefaultSubpixWindowRatio)
     : CalibDetector(_debug_display)
     , m_detector(AprilTags::tagCodes36h11)
@@ -233,7 +233,7 @@ private:
   const double m_tag_size = 0.; // Size of a tag
   const double m_tag_space = 0.; // Ratio of space between two tags (tag_space = tag_size / space_size)
 
-  const bool m_adaptive_subpix_window = false;
+  const bool m_adaptive_subpix_window = true;
   const double m_subpix_window_ratio = kDefaultSubpixWindowRatio;
 
   std::vector<Eigen::Vector3d> m_vtgt_coords;
