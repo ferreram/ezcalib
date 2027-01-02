@@ -23,6 +23,8 @@ public:
 
   void runMultiCameraCalib(std::vector<Camera>& _v_cameras);
 
+  const std::vector<Eigen::Vector3d>& getTargetCoords() const { return m_pcalib_detector->getTargetCoords(); }
+
 private:
 
   bool processImage(const cv::Mat& _in_img, const std::string &_img_name = "", const double _timestamp = -1.);

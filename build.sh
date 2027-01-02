@@ -29,6 +29,13 @@ fi
 
 
 echo ""
+echo "The GUI requires Qt. If you already have Qt 5 or 6 installed, you can skip this step."
+read -p "Install Qt? (y/n): " install_qt
+if [[ "$install_qt" == "y" || "$install_qt" == "yes" ]]; then
+    sudo apt install -y qtbase5-dev
+fi
+
+echo ""
 echo "Building Ceres Solver!"
 echo ""
 

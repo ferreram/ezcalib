@@ -34,6 +34,8 @@ EZCalib is released under [GPLv3 license](LICENSE).
 $ ./path/to/ezcalib/build/ezcalib config_file_path.yaml  (optionnal: out_calib_file_path.yaml)
 ```
 
+With `--report out_report_path.json`, the detected corners and their reprojections are also written, for the GUI to display them.
+
 We provide different config files as examples:
 - calib_aprilgrid_mono_config.yaml
 - calib_chessboard_mono_config.yaml
@@ -61,6 +63,23 @@ For instance, for a stereo setup you must provide:
 
 Where each pair of imageXXX.png from the different folders will be considered as a stereo pair (i.e. images taken simultaneously).
 
+### GUI
+
+``` bash
+$ ./path/to/ezcalib/build/ezcalib_gui  (optionnal: config_file_path.yaml or report_path.json)
+```
+
+The GUI edits the config, runs the calibration and displays its results:
+- detected corners and reprojections on each image
+- undistorted images, which can be exported
+- coverage of the field of view
+- reprojection errors over the image, along x and y, and for each view
+- calibration parameters and their uncertainties
+
+It does not calibrate by itself: it runs the `ezcalib` executable located in the same folder, so the results are the same as from the command line. For an output file `cam_calib.yaml`, the GUI also writes the config that was used to `cam_calib_config.yaml` and the detailed results to `cam_calib_report.json`. The exact command is shown at the top of the log.
+
+![GUI](doc/gui.png)
+
 ---
 
 ## Dependencies
@@ -69,6 +88,7 @@ Where each pair of imageXXX.png from the different folders will be considered as
 * OpenCV 3 or 4
 * Ceres (v2.1 or higher) : https://github.com/ceres-solver/ceres-solver
 * Sophus : https://github.com/strasdat/Sophus
+* Qt 5 or 6 (optional, for the GUI) : `sudo apt install qt6-base-dev` or `qtbase5-dev`. Without it, or with `cmake .. -DEZCALIB_BUILD_GUI=OFF`, only the command line program is built.
 
 ---
 
