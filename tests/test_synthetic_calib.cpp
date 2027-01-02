@@ -2,6 +2,7 @@
 
 #include "ezcalibrator.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <experimental/filesystem>
 #include <fstream>
@@ -257,6 +258,107 @@ testFisheye(const fs::path& _dir, const std::string& _config)
   checkCamera(ezcam, cam, 0.5, "fisheye");
 }
 
+// Corners of the views projected with OpenCV, with a noise of 0.05 px
+static std::vector<std::vector<cv::Point2f>>
+makeCorners(const TrueCam& _cam, const std::vector<Sophus::SE3d>& _v_poses)
+{
+  std::mt19937                     gen(3);
+  std::normal_distribution<double> noise(0., 0.05);
+
+  const cv::Matx33d                     K(_cam.f, 0., _cam.cx, 0., _cam.f, _cam.cy, 0., 0., 1.);
+  const cv::Vec3d                       zero(0., 0., 0.);
+  std::vector<std::vector<cv::Point2f>> v_corners;
+  for (const auto& T : _v_poses)
+  {
+    std::vector<cv::Point3d> v_pts;
+    std::vector<cv::Point2d> v_px;
+    for (int r = 1; r < kRows; ++r)
+      for (int c = 1; c < kCols; ++c)
+      {
+        const Eigen::Vector3d pt = T * Eigen::Vector3d(c * kSquare, r * kSquare, 0.);
+        v_pts.emplace_back(pt[0], pt[1], pt[2]);
+      }
+    cv::projectPoints(v_pts, zero, zero, K, _cam.dist, v_px);
+
+    v_corners.emplace_back();
+    for (const auto& px : v_px)
+      v_corners.back().emplace_back(px.x + noise(gen), px.y + noise(gen));
+  }
+  return v_corners;
+}
+
+static Camera
+makeCamera(const fs::path& _dir, const TrueCam& _ref, EZCalibrator& _calibrator, const std::vector<std::vector<cv::Point2f>>& _v_corners)
+{
+  Camera cam(_dir.string(), true, "radtan4", 70.);
+  cam.setupInitialCalibration(_ref.size);
+  for (size_t i = 0; i < _v_corners.size(); ++i)
+    check(_calibrator.addView(cam, _v_corners[i], imgName(i)), "initial pose found for " + imgName(i));
+  return cam;
+}
+
+// Each outlier is {view, corner}
+static void
+testOutliers(const fs::path& _dir, const std::string& _config, const std::vector<std::pair<int, int>>& _v_outliers, const std::string& _name)
+{
+  const TrueCam ref{{800, 500}, 440., 408., 244., {-0.28, 0.07, 0.0005, -0.0003}, false};
+  EZCalibrator  calibrator(_config);
+
+  auto   v_corners = makeCorners(ref, makePoses(15, 0.5, 0.9, 0.25));
+  Camera clean_cam = makeCamera(_dir, ref, calibrator, v_corners);
+  calibrator.calibrateViews(&clean_cam);
+
+  std::vector<int> v_nb_outliers(v_corners.size(), 0);
+  for (const auto& outlier : _v_outliers)
+  {
+    v_corners[outlier.first][outlier.second] += cv::Point2f(24.f, -18.f);
+    ++v_nb_outliers[outlier.first];
+  }
+  Camera cam = makeCamera(_dir, ref, calibrator, v_corners);
+  calibrator.calibrateViews(&cam);
+
+  for (size_t i = 0; i < v_corners.size(); ++i)
+  {
+    const auto& frame = cam.m_v_calib_frames[i];
+    check(frame.isWellFitted(), _name + ": " + frame.m_img_name + " is kept (median " + std::to_string(frame.med_err) + " px)");
+    check(frame.nb_outliers == v_nb_outliers[i], _name + ": " + frame.m_img_name + " has " + std::to_string(frame.nb_outliers) + " outlier(s)");
+    if (v_nb_outliers[i] > 0)
+      check(frame.rmse_err > 1., _name + ": " + frame.m_img_name + " would be rejected from its RMSE (" + std::to_string(frame.rmse_err) + " px)");
+  }
+
+  checkCamera(cam, ref, 0.4, _name);
+
+  const auto &K = *cam.m_pcalib_params, &K_clean = *clean_cam.m_pcalib_params;
+  checkNear(K.m_fx, K_clean.m_fx, 0.1, _name + ": focal close to the one without outlier");
+  checkNear(K.m_fx_std / K_clean.m_fx_std, 1., 0.1, _name + ": focal std ratio with / without outlier");
+}
+
+static void
+testPoseRecovery(const fs::path& _dir, const std::string& _config)
+{
+  const TrueCam ref{{800, 500}, 440., 408., 244., {-0.28, 0.07, 0.0005, -0.0003}, false};
+  EZCalibrator  calibrator(_config);
+
+  Camera cam = makeCamera(_dir, ref, calibrator, makeCorners(ref, makePoses(15, 0.5, 0.9, 0.25)));
+
+  // Corners that do not match the target
+  auto& v_px = cam.m_v_calib_frames[9].m_v_corners_px;
+  std::shuffle(v_px.begin(), v_px.end(), std::mt19937(5));
+
+  calibrator.calibrateViews(&cam);
+
+  // The initial pose of im011 ignores the distortion and is too wrong for the optimization to converge:
+  // it has to be recomputed
+  for (const auto& frame : cam.m_v_calib_frames)
+  {
+    if (frame.m_img_name == imgName(9))
+      check(!frame.isWellFitted(), "view with wrong corners is rejected");
+    else
+      check(frame.rmse_err < 0.2, "pose recovery: " + frame.m_img_name + " is well fitted (RMSE " + std::to_string(frame.rmse_err) + " px)");
+  }
+  checkCamera(cam, ref, 0.4, "pose recovery");
+}
+
 static void
 testBadInputs(const fs::path& _dir, const std::string& _config)
 {
@@ -293,6 +395,9 @@ main()
   {
     testModels();
     testBadInputs(dir, config);
+    testOutliers(dir, config, {{5, 30}}, "one outlier in one view");
+    testOutliers(dir, config, {{3, 0}, {3, 40}, {8, 12}, {8, 65}}, "two outliers in two views");
+    testPoseRecovery(dir, config);
     testStereo(dir, config);
     testFisheye(dir, config);
   }

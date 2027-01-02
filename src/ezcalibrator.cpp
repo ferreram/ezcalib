@@ -16,8 +16,8 @@ namespace fs = std::experimental::filesystem;
 namespace
 {
 
-// Views whose RMSE (in pixels) is above this threshold are considered as badly fitted
-constexpr double kMaxViewRmse = 1.;
+// Corners whose reprojection error (in pixels) is above this threshold are counted as outliers
+constexpr double kOutlierErr = 1.;
 
 // Minimum number of well fitted views required to refine the calibration
 constexpr int kMinRefineViews = 3;
@@ -41,14 +41,59 @@ printErrorStats(const std::string& _label, std::vector<double> _v_err)
             << "  (" << nb_inliers << " out of " << _v_err.size() << " corners below 1 px)\n";
 }
 
+// Update the errors of the view from the current calibration, and return the error of each of its corners
+std::vector<double>
+updateViewErrors(const Camera& _camera, const std::vector<Eigen::Vector3d>& _v_tgt_coords, CalibFrame& _calib_frame)
+{
+  std::vector<double> v_err;
+  v_err.reserve(_v_tgt_coords.size());
+
+  double sum_sq_err = 0.;
+  _calib_frame.nb_outliers = 0;
+
+  for (size_t j = 0ul; j < _v_tgt_coords.size(); ++j)
+  {
+    const cv::Point2f& corner = _calib_frame.m_v_corners_px[j];
+    if (!_camera.m_pcalib_params->isPointInImage(corner.x, corner.y))
+    {
+      continue;
+    }
+
+    const Eigen::Vector2d dist_cam_pt = _camera.m_pdist_params->distortCamPoint(_calib_frame.m_T_world_2_cam * _v_tgt_coords[j]);
+    const Eigen::Vector2d px_proj = _camera.m_pcalib_params->projCamToImage(dist_cam_pt);
+
+    const double err = (Eigen::Vector2d(corner.x, corner.y) - px_proj).norm();
+    v_err.push_back(err);
+    sum_sq_err += err * err;
+    _calib_frame.nb_outliers += err > kOutlierErr;
+  }
+
+  if (v_err.empty())
+  {
+    _calib_frame.rmse_err = std::numeric_limits<double>::max();
+    _calib_frame.med_err = std::numeric_limits<double>::max();
+    return v_err;
+  }
+
+  std::vector<double> v_sorted_err = v_err;
+  std::nth_element(v_sorted_err.begin(), v_sorted_err.begin() + v_sorted_err.size() / 2, v_sorted_err.end());
+
+  _calib_frame.rmse_err = std::sqrt(sum_sq_err / static_cast<double>(v_err.size()));
+  _calib_frame.med_err = v_sorted_err[v_sorted_err.size() / 2];
+
+  return v_err;
+}
+
 void
-printRejectedViews(const std::vector<CalibFrame>& _v_calib_frames)
+printViewsToCheck(const std::vector<CalibFrame>& _v_calib_frames)
 {
   for (const auto& calib_frame : _v_calib_frames)
   {
-    if (calib_frame.rmse_err > kMaxViewRmse)
+    if (!calib_frame.isWellFitted() || calib_frame.nb_outliers > 0)
     {
-      std::cout << "\nBadly fitted view: " << calib_frame.m_img_name << " (RMSE: " << calib_frame.rmse_err << " px)";
+      std::cout << (calib_frame.isWellFitted() ? "\nView with outliers: " : "\nBadly fitted view: ") << calib_frame.m_img_name
+                << " (Median: " << calib_frame.med_err << " px / RMSE: " << calib_frame.rmse_err << " px / "
+                << calib_frame.nb_outliers << " corners above " << kOutlierErr << " px)";
     }
   }
   std::cout << "\n";
@@ -104,6 +149,14 @@ EZCalibrator::runCalibration(Camera* _pcamera)
     }
   }
   
+  calibrateViews(_pcamera);
+}
+
+void
+EZCalibrator::calibrateViews(Camera* _pcamera)
+{
+  m_pcamera = _pcamera;
+
   if (m_pcamera->m_v_calib_frames.empty())
   {
     throw std::runtime_error("No usable view of the calibration target in: " + m_pcamera->m_input_images_path);
@@ -112,10 +165,13 @@ EZCalibrator::runCalibration(Camera* _pcamera)
   // Calibrate
   computeCalibration();
 
-  // Calibrate again without the badly fitted views (e.g. wrong initial pose)
+  // The initial poses were computed without distortion, which might have failed for some views
+  recoverBadViews();
+
+  // Calibrate again with the recovered views and without the remaining badly fitted ones
   const auto& v_frames = m_pcamera->m_v_calib_frames;
   const auto nb_good_views = std::count_if(v_frames.begin(), v_frames.end(),
-                                           [](const CalibFrame& _frame) { return _frame.rmse_err <= kMaxViewRmse; });
+                                           [](const CalibFrame& _frame) { return _frame.isWellFitted(); });
 
   if (nb_good_views >= kMinRefineViews)
   {
@@ -123,7 +179,7 @@ EZCalibrator::runCalibration(Camera* _pcamera)
   }
   else
   {
-    std::cout << "\nWARNING! Only " << nb_good_views << " views with a RMSE below " << kMaxViewRmse
+    std::cout << "\nWARNING! Only " << nb_good_views << " views with a median error below " << CalibFrame::kMaxMedErr
               << " px: calibration not refined and likely inaccurate!\n";
   }
 
@@ -148,22 +204,68 @@ EZCalibrator::processImage(const cv::Mat& _in_img, const std::string &_img_name 
   
   if (success)
   {
-    Sophus::SE3d T_world_2_cam;
-    std::vector<int> vinliers;
-
-    const bool p3p_success = computeP3PRansac(v_corners_pts, 
-                                              m_pcalib_detector->getTargetCoords(), 
-                                              *m_pcamera->m_pcalib_params, 
-                                              T_world_2_cam,
-                                              vinliers);
-
-    if (p3p_success)
-    {
-      m_pcamera->m_v_calib_frames.emplace_back(_img_name, _timestamp, v_corners_pts, T_world_2_cam);
-    }
+    addView(*m_pcamera, v_corners_pts, _img_name, _timestamp);
   }
 
   return success;
+}
+
+bool
+EZCalibrator::addView(Camera& _camera, const std::vector<cv::Point2f>& _v_corners_px, const std::string& _img_name, const double _timestamp /*= -1.*/)
+{
+  Sophus::SE3d T_world_2_cam;
+  std::vector<int> vinliers;
+
+  const bool p3p_success = computeP3PRansac(_v_corners_px, 
+                                            m_pcalib_detector->getTargetCoords(), 
+                                            *_camera.m_pcalib_params, 
+                                            nullptr,
+                                            T_world_2_cam,
+                                            vinliers);
+
+  if (p3p_success)
+  {
+    _camera.m_v_calib_frames.emplace_back(_img_name, _timestamp, _v_corners_px, T_world_2_cam);
+  }
+
+  return p3p_success;
+}
+
+void
+EZCalibrator::recoverBadViews()
+{
+  const std::vector<Eigen::Vector3d>& v_tgt_coords = m_pcalib_detector->getTargetCoords();
+
+  for (auto& calib_frame : m_pcamera->m_v_calib_frames)
+  {
+    if (calib_frame.isWellFitted())
+    {
+      continue;
+    }
+
+    CalibFrame new_frame = calib_frame;
+    std::vector<int> vinliers;
+
+    const bool p3p_success = computeP3PRansac(calib_frame.m_v_corners_px,
+                                              v_tgt_coords,
+                                              *m_pcamera->m_pcalib_params,
+                                              m_pcamera->m_pdist_params.get(),
+                                              new_frame.m_T_world_2_cam,
+                                              vinliers);
+    if (!p3p_success)
+    {
+      continue;
+    }
+
+    updateViewErrors(*m_pcamera, v_tgt_coords, new_frame);
+
+    if (new_frame.med_err < calib_frame.med_err)
+    {
+      std::cout << "\nPose recomputed for view: " << calib_frame.m_img_name << " (Median error: "
+                << calib_frame.med_err << " -> " << new_frame.med_err << " px)\n";
+      calib_frame = new_frame;
+    }
+  }
 }
 
 
@@ -297,44 +399,15 @@ EZCalibrator::computeCalibration()
 
   for (auto& calib_frame : m_pcamera->m_v_calib_frames)
   {
-    const std::vector<cv::Point2f>& v_corners_pts = calib_frame.m_v_corners_px;
-
-    double rmse_err = 0.;
-    int nb_err = 0;
-
-    for (size_t j = 0ul; j < v_tgt_coords.size(); ++j)
-    {
-      if (!m_pcamera->m_pcalib_params->isPointInImage(v_corners_pts[j].x,
-                                                      v_corners_pts[j].y))
-      {
-        continue;
-      }
-
-      const Eigen::Vector2d px_obs(calib_frame.m_v_corners_px[j].x,calib_frame.m_v_corners_px[j].y);
-      const Eigen::Vector2d dist_cam_pt = m_pcamera->m_pdist_params->distortCamPoint(calib_frame.m_T_world_2_cam * v_tgt_coords[j]);
-      const Eigen::Vector2d px_proj = m_pcamera->m_pcalib_params->projCamToImage(dist_cam_pt);
-
-      vopt_err.push_back((px_obs - px_proj).norm());
-
-      rmse_err += vopt_err.back() * vopt_err.back();
-      ++nb_err;
-    }
-
-    if (nb_err > 0)
-    {
-      calib_frame.rmse_err = std::sqrt(rmse_err / static_cast<double>(nb_err));
-    }
-    else
-    {
-      calib_frame.rmse_err = std::numeric_limits<double>::max();
-    }
+    const std::vector<double> v_view_err = updateViewErrors(*m_pcamera, v_tgt_coords, calib_frame);
+    vopt_err.insert(vopt_err.end(), v_view_err.begin(), v_view_err.end());
   }
 
   printErrorStats("Ini Obs", vini_err);
   printErrorStats("Opt Obs", vopt_err);
-  printRejectedViews(m_pcamera->m_v_calib_frames);
+  printViewsToCheck(m_pcamera->m_v_calib_frames);
 
-  estimateUncertainties(problem, summary, opt_focal_param, opt_pp_param, opt_dist_param);
+  estimateUncertainties(problem, summary, vopt_err, opt_focal_param, opt_pp_param, opt_dist_param);
 
   m_pcamera->m_pcalib_params->displayParamsWithStd();
   m_pcamera->m_pdist_params->displayParamsWithStd();
@@ -377,7 +450,7 @@ EZCalibrator::refineCalibration()
 
   for (auto& calib_frame : m_pcamera->m_v_calib_frames)
   {
-    if (calib_frame.rmse_err > kMaxViewRmse)
+    if (!calib_frame.isWellFitted())
     {
       continue;
     }
@@ -385,6 +458,9 @@ EZCalibrator::refineCalibration()
     // auto to handle LocalParametrization / Manifold changes in Ceres
     auto *local_param = new AutoDiffLocalLeftSE3();
     problem.AddParameterBlock(calib_frame.m_T_world_2_cam.data(), 7, local_param);
+
+    // Adapted to the view, so that noisy views do not lose too many corners
+    const double max_corner_err = std::max(kOutlierErr, 2.5 * calib_frame.med_err);
 
     for (size_t j = 0ul; j < v_tgt_coords.size(); ++j)
     {
@@ -394,24 +470,31 @@ EZCalibrator::refineCalibration()
         continue;
       }
 
+      const Eigen::Vector2d px_obs(calib_frame.m_v_corners_px[j].x,calib_frame.m_v_corners_px[j].y);
+      const Eigen::Vector2d dist_cam_pt = m_pcamera->m_pdist_params->distortCamPoint(calib_frame.m_T_world_2_cam * v_tgt_coords[j]);
+      const Eigen::Vector2d px_proj = m_pcamera->m_pcalib_params->projCamToImage(dist_cam_pt);
+
+      // The robust loss only limits the effect of the outliers, and many of them in
+      // a view would still bias the calibration: do not use them in this last pass
+      const double err = (px_obs - px_proj).norm();
+      if (err > max_corner_err)
+      {
+        continue;
+      }
+
+      vini_err.push_back(err);
+
       ceres::CostFunction* f = 
           m_pcamera->m_pdist_params->createCeresCostFunction(calib_frame.m_v_corners_px[j].x, 
                                                             calib_frame.m_v_corners_px[j].y,
                                                             v_tgt_coords[j]);
 
-      // const ceres::ResidualBlockId res_id =
       problem.AddResidualBlock(
                   f, loss_function,
                   opt_focal_param.data(), 
                   opt_pp_param.data(),
                   opt_dist_param.data(),
                   calib_frame.m_T_world_2_cam.data());
-
-      const Eigen::Vector2d px_obs(calib_frame.m_v_corners_px[j].x,calib_frame.m_v_corners_px[j].y);
-      const Eigen::Vector2d dist_cam_pt = m_pcamera->m_pdist_params->distortCamPoint(calib_frame.m_T_world_2_cam * v_tgt_coords[j]);
-      const Eigen::Vector2d px_proj = m_pcamera->m_pcalib_params->projCamToImage(dist_cam_pt);
-
-      vini_err.push_back((px_obs - px_proj).norm());
     }
   }
 
@@ -451,49 +534,20 @@ EZCalibrator::refineCalibration()
 
   for (auto& calib_frame : m_pcamera->m_v_calib_frames)
   {
-    if (calib_frame.rmse_err > kMaxViewRmse)
+    if (!calib_frame.isWellFitted())
     {
       continue;
     }
 
-    const std::vector<cv::Point2f>& v_corners_pts = calib_frame.m_v_corners_px;
-
-    double rmse_err = 0.;
-    int nb_err = 0;
-
-    for (size_t j = 0ul; j < v_tgt_coords.size(); ++j)
-    {
-      if (!m_pcamera->m_pcalib_params->isPointInImage(v_corners_pts[j].x,
-                                                      v_corners_pts[j].y))
-      {
-        continue;
-      }
-
-      const Eigen::Vector2d px_obs(calib_frame.m_v_corners_px[j].x,calib_frame.m_v_corners_px[j].y);
-      const Eigen::Vector2d dist_cam_pt = m_pcamera->m_pdist_params->distortCamPoint(calib_frame.m_T_world_2_cam * v_tgt_coords[j]);
-      const Eigen::Vector2d px_proj = m_pcamera->m_pcalib_params->projCamToImage(dist_cam_pt);
-
-      vopt_err.push_back((px_obs - px_proj).norm());
-
-      rmse_err += vopt_err.back() * vopt_err.back();
-      ++nb_err;
-    }
-
-    if (nb_err > 0)
-    {
-      calib_frame.rmse_err = std::sqrt(rmse_err / static_cast<double>(nb_err));
-    }
-    else
-    {
-      calib_frame.rmse_err = std::numeric_limits<double>::max();
-    }
+    const std::vector<double> v_view_err = updateViewErrors(*m_pcamera, v_tgt_coords, calib_frame);
+    vopt_err.insert(vopt_err.end(), v_view_err.begin(), v_view_err.end());
   }
 
   printErrorStats("Ini Obs", vini_err);
   printErrorStats("Opt Obs", vopt_err);
-  printRejectedViews(m_pcamera->m_v_calib_frames);
+  printViewsToCheck(m_pcamera->m_v_calib_frames);
 
-  estimateUncertainties(problem, summary, opt_focal_param, opt_pp_param, opt_dist_param);
+  estimateUncertainties(problem, summary, vopt_err, opt_focal_param, opt_pp_param, opt_dist_param);
 
   m_pcamera->m_pcalib_params->displayParamsWithStd();
   m_pcamera->m_pdist_params->displayParamsWithStd();
@@ -507,12 +561,31 @@ void
 EZCalibrator::estimateUncertainties(
   ceres::Problem& _problem,
   const ceres::Solver::Summary& _summary,
+  const std::vector<double>& _v_err,
   const std::vector<double>& _focal_param,
   const std::vector<double>& _pp_param,
   const std::vector<double>& _dist_param
 )
 {
-  const int nb_dof = _summary.num_residuals_reduced - _summary.num_effective_parameters_reduced;
+  // Estimate the corner noise without the outliers, which would otherwise inflate it
+  std::vector<double> v_sorted_err = _v_err;
+  std::sort(v_sorted_err.begin(), v_sorted_err.end());
+
+  const double med_err = v_sorted_err.empty() ? 0. : v_sorted_err[v_sorted_err.size() / 2];
+  const double max_err = std::max(kOutlierErr, 2.5 * med_err);
+
+  double sum_sq_err = 0.;
+  int nb_inliers = 0;
+  for (const double err : v_sorted_err)
+  {
+    if (err <= max_err)
+    {
+      sum_sq_err += err * err;
+      ++nb_inliers;
+    }
+  }
+
+  const int nb_dof = 2 * nb_inliers - _summary.num_effective_parameters_reduced;
 
   const std::vector<const double*> v_params = {_focal_param.data(), _pp_param.data(), _dist_param.data()};
 
@@ -528,7 +601,7 @@ EZCalibrator::estimateUncertainties(
 
   // Ceres assumes residuals with unit variance (i.e. a corner noise of 1 px),
   // so scale the covariance with the noise variance estimated from the residuals
-  const double noise_var = 2. * _summary.final_cost / static_cast<double>(nb_dof);
+  const double noise_var = sum_sq_err / static_cast<double>(nb_dof);
 
   const auto get_scaled_cov = [&](const std::vector<double>& _param)
   {
@@ -554,6 +627,7 @@ EZCalibrator::computeP3PRansac(
   const std::vector<cv::Point2f>& _v_px_obs,
   const std::vector<Eigen::Vector3d>& _v_wpts,
   const IntrinsicsParam& _calib_params,
+  const DistParam* _pdist_params,
   Sophus::SE3d& _T_world_2_cam,
   std::vector<int>& _v_inliers
 )
@@ -569,7 +643,20 @@ EZCalibrator::computeP3PRansac(
   {
     if (_calib_params.isPointInImage(_v_px_obs[i].x, _v_px_obs[i].y))
     {
-      const Eigen::Vector3f unpx = _calib_params.projImageToCam(Eigen::Vector2d(_v_px_obs[i].x,_v_px_obs[i].y)).cast<float>();
+      Eigen::Vector3d unpx = _calib_params.projImageToCam(Eigen::Vector2d(_v_px_obs[i].x,_v_px_obs[i].y));
+
+      if (_pdist_params != nullptr)
+      {
+        const Eigen::Vector2d dist_pt = unpx.head<2>();
+        unpx.head<2>() = _pdist_params->undistortCamPoint(dist_pt);
+
+        // Skip the points for which the distortion can not be inverted
+        if (!((_pdist_params->distortCamPoint(unpx[0], unpx[1]) - dist_pt).norm() < 1e-6))
+        {
+          continue;
+        }
+      }
+
       v_unpx.push_back(cv::Point2f(unpx[0],unpx[1]));
       v_wpts.push_back(cv::Point3f(_v_wpts[i][0],_v_wpts[i][1],_v_wpts[i][2]));
     }
@@ -670,7 +757,7 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
     for (size_t j=0ul; j < cam0.m_v_calib_frames.size(); ++j)
     {
       const auto& calib_frame0 = cam0.m_v_calib_frames[j];
-      if (calib_frame0.rmse_err > kMaxViewRmse)
+      if (!calib_frame0.isWellFitted())
       {
         continue;
       }
@@ -678,7 +765,7 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
       for (size_t k=0ul; k < camj.m_v_calib_frames.size(); ++k)
       {
         const auto& calib_framej = camj.m_v_calib_frames[k];
-        if (calib_framej.rmse_err > kMaxViewRmse)
+        if (!calib_framej.isWellFitted())
         {
           continue;
         }
@@ -738,7 +825,7 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
       cam0_tgt_coords.push_back(calib_frame0.m_T_world_2_cam * tgt_coord);
     }
 
-    if (calib_frame0.rmse_err > kMaxViewRmse)
+    if (!calib_frame0.isWellFitted())
     {
       continue;
     }
@@ -749,7 +836,7 @@ EZCalibrator::runMultiCameraCalib(std::vector<Camera>& _v_cameras)
 
       for (const auto& calib_framej : camj.m_v_calib_frames)
       {
-        if (calib_framej.rmse_err > kMaxViewRmse)
+        if (!calib_framej.isWellFitted())
         {
           continue;
         }

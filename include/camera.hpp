@@ -28,8 +28,19 @@ struct CalibFrame
   std::vector<cv::Point2f> m_v_corners_px;
   Sophus::SE3d m_T_world_2_cam;
 
+  // A view is badly fitted if its median reprojection error (in pixels) is above this threshold.
+  // The median is used so that a few outliers do not reject a good view.
+  static constexpr double kMaxMedErr = 1.;
+
+  bool isWellFitted() const
+  {
+    return med_err <= kMaxMedErr;
+  }
+
   // Reproj err
   double rmse_err = -1.;
+  double med_err = -1.;
+  int nb_outliers = 0;
 };
 
 class Camera
