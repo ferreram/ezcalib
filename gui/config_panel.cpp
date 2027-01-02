@@ -95,9 +95,9 @@ ConfigPanel::ConfigPanel(QWidget* _parent)
   m_subpix_window->addItem("Default");
   m_subpix_window->addItem("Fixed size", false);
   m_subpix_window->addItem("Adapted to the tags", true);
-  m_subpix_window->setToolTip(
-      "Window used to refine the corners. Adapt it if some tags are smaller than about 40 px in the images.\n"
-      "The log shows the one that is used.");
+  m_subpix_window->setToolTip("Window used to refine the corners. The fixed one shifts the corners of the tags that "
+                              "are smaller than about 40 px.\n"
+                              "The log shows the one that is used.");
   m_subpix_ratio = makeNumberEdit();
   m_subpix_ratio->setPlaceholderText(
       QString("Default (%1)").arg(double(AprilTagCalibDetector::kDefaultSubpixWindowRatio)));
