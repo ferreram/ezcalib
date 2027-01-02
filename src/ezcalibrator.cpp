@@ -4,10 +4,10 @@
 #include <set>
 #include <stdexcept>
 
-#include <opencv2/calib3d.hpp>
+#include <PoseLib/robust.h>
+
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
-#include <opencv2/core/eigen.hpp>
 #include <opencv2/imgcodecs.hpp>
 
 #include <experimental/filesystem>
@@ -649,7 +649,7 @@ EZCalibrator::estimateUncertainties(
   m_pcamera->m_pdist_params->setDistParamsStd(get_scaled_cov(_dist_param));
 }
 
-// Compute Tcw with P3P-RANSAC OpenCV Impl.
+// Compute Tcw with P3P LO-RANSAC from PoseLib.
 bool 
 EZCalibrator::computeP3PRansac(
   const std::vector<cv::Point2f>& _v_px_obs,
@@ -662,8 +662,8 @@ EZCalibrator::computeP3PRansac(
 {
   assert(_v_px_obs.size() == _v_wpts.size());
 
-  std::vector<cv::Point2f> v_unpx;
-  std::vector<cv::Point3f> v_wpts;
+  std::vector<Eigen::Vector2d> v_unpx;
+  std::vector<Eigen::Vector3d> v_wpts;
   v_unpx.reserve(_v_px_obs.size());
   v_wpts.reserve(_v_px_obs.size());
 
@@ -685,8 +685,8 @@ EZCalibrator::computeP3PRansac(
         }
       }
 
-      v_unpx.push_back(cv::Point2f(unpx[0],unpx[1]));
-      v_wpts.push_back(cv::Point3f(_v_wpts[i][0],_v_wpts[i][1],_v_wpts[i][2]));
+      v_unpx.push_back(unpx.head<2>());
+      v_wpts.push_back(_v_wpts[i]);
     }
   }
 
@@ -696,58 +696,49 @@ EZCalibrator::computeP3PRansac(
     return false;
   }
 
-  cv::Mat rvec, tvec;
-  const bool success = 
-        cv::solvePnPRansac(v_wpts, 
-                          v_unpx, 
-                          cv::Mat::eye(3,3,CV_32F), 
-                          cv::Mat(), 
-                          rvec, tvec, false, 
-                          1000, 4.0 / _calib_params.getMeanFocal(), 0.999, 
-                          _v_inliers,
-                          #if CV_VERSION_MAJOR < 4 
-                            cv::SOLVEPNP_P3P 
-                          #else
-                            cv::SOLVEPNP_AP3P
-                          #endif
-                          );
-  
+  // The points are already normalized, so the thresholds are as well
+  const double px_size = 1. / _calib_params.getMeanFocal();
+  const poselib::Camera identity_cam("SIMPLE_PINHOLE", {1., 0., 0.}, 0, 0);
+
+  poselib::RansacOptions ransac_options;
+  ransac_options.max_iterations = 1000;
+  ransac_options.min_iterations = 100;
+  ransac_options.success_prob = 0.999;
+  ransac_options.max_reproj_error = 4. * px_size;
+
+  // Final refinement on the inliers. The robust loss limits the effect of the corners
+  // that are the most distorted, as the distortion is ignored for the initial poses.
+  poselib::BundleOptions bundle_options;
+  bundle_options.loss_type = poselib::BundleOptions::LossType::CAUCHY;
+  bundle_options.loss_scale = px_size;
+
+  poselib::CameraPose pose;
+  std::vector<char> v_is_inlier;
+  poselib::estimate_absolute_pose(v_unpx, v_wpts, identity_cam, ransac_options, bundle_options, &pose, &v_is_inlier);
+
+  _v_inliers.clear();
+  for (size_t i = 0ul; i < v_is_inlier.size(); ++i)
+  {
+    if (v_is_inlier[i])
+    {
+      _v_inliers.push_back(static_cast<int>(i));
+    }
+  }
+
   std::cout << "\n >>>>>>>> P3P nb inliers : " << _v_inliers.size() << " out of " << v_wpts.size() << " pts\n";
 
-  if (!success || (_v_inliers.size() < 32ul && m_pcalib_detector->getTargetCoords().size() >= 32ul))
+  // 3 points always fit a P3P solution: at least one more is needed to trust it
+  const size_t nb_min_inliers = m_pcalib_detector->getTargetCoords().size() >= 32ul ? 32ul : 4ul;
+
+  if (_v_inliers.size() < nb_min_inliers || !pose.q.allFinite() || !pose.t.allFinite())
   {
     std::cout << "P3P failed... Skipping frame!\n";
     return false;
   }
 
-  // solvePnPRansac() computes its final pose from the inliers with EPnP, which can be very wrong
-  // with a planar target. Compute it again with the iterative method, which handles planar targets.
-  std::vector<cv::Point2f> v_inliers_unpx;
-  std::vector<cv::Point3f> v_inliers_wpts;
-  v_inliers_unpx.reserve(_v_inliers.size());
-  v_inliers_wpts.reserve(_v_inliers.size());
-  for (const int idx : _v_inliers)
-  {
-    v_inliers_unpx.push_back(v_unpx[idx]);
-    v_inliers_wpts.push_back(v_wpts[idx]);
-  }
-
-  if (!cv::solvePnP(v_inliers_wpts, v_inliers_unpx, cv::Mat::eye(3,3,CV_32F), cv::Mat(), rvec, tvec, false, cv::SOLVEPNP_ITERATIVE))
-  {
-    std::cout << "Pose refinement failed... Skipping frame!\n";
-    return false;
-  }
-
-  cv::Mat cvR;
-  cv::Rodrigues(rvec, cvR);
-
-  Eigen::Vector3f tcw;
-  Eigen::Matrix3f Rcw;
-
-  cv::cv2eigen(cvR, Rcw);
-  cv::cv2eigen(tvec, tcw);
-
-  _T_world_2_cam = Sophus::SE3d(Sophus::SO3d::fitToSO3(Rcw.cast<double>()), tcw.cast<double>());
+  // PoseLib stores the real part of the quaternion first
+  const Eigen::Quaterniond q(pose.q[0], pose.q[1], pose.q[2], pose.q[3]);
+  _T_world_2_cam = Sophus::SE3d(Sophus::SO3d(q), pose.t);
 
   return true;
 }

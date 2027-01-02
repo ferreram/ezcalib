@@ -88,6 +88,7 @@ It does not calibrate by itself: it runs the `ezcalib` executable located in the
 * OpenCV 3 or 4
 * Ceres (v2.1 or higher) : https://github.com/ceres-solver/ceres-solver
 * Sophus : https://github.com/strasdat/Sophus
+* PoseLib (v2.0.5, its API changes in v3) : https://github.com/PoseLib/PoseLib
 * Qt 5 or 6 (optional, for the GUI) : `sudo apt install qt6-base-dev` or `qtbase5-dev`. Without it, or with `cmake .. -DEZCALIB_BUILD_GUI=OFF`, only the command line program is built.
 
 ---
@@ -101,7 +102,7 @@ $ chmod +x build.sh
 $ ./build.sh
 ```
 
-If you wish to use your own version of Opencv, Ceres and Sophus, you can skip this step and build manually:
+If you wish to use your own version of Opencv, Ceres, Sophus and PoseLib, you can skip this step and build manually:
 
 ``` bash
 $ mkdir build

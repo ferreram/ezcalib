@@ -55,6 +55,17 @@ if (Ceres_FOUND)
   message(STATUS "Found Ceres lib : ${CERES_VERSION} - ${Ceres_DIR}")
 endif (Ceres_FOUND)
 
+# PoseLib
+# First search for a custom build of PoseLib within this project
+# (v2.0.5 reports 2.0.4 as its version)
+find_package(PoseLib 2.0.4 REQUIRED
+  HINTS ${PROJECT_SOURCE_DIR}/thirdparty/PoseLib/install/lib/cmake/PoseLib/
+)
+
+if (PoseLib_FOUND)
+  message(STATUS "Found PoseLib lib : ${PoseLib_VERSION} - ${PoseLib_DIR}")
+endif (PoseLib_FOUND)
+
 # OpenMP
 find_package(OpenMP REQUIRED)
 if(OPENMP_FOUND)
@@ -95,6 +106,7 @@ target_include_directories(ezcalib_core
 target_link_libraries(ezcalib_core
   PUBLIC
     Ceres::ceres
+    PoseLib::PoseLib
     ${OpenCV_LIBS}
     stdc++fs
     ethz_apriltag2_lib
