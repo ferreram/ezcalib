@@ -37,7 +37,8 @@ jobs:
           libgflags-dev \
           libatlas-base-dev \
           libsuitesparse-dev \
-          qt6-base-dev
+          qt6-base-dev \
+          libgl1-mesa-dev
 
     - name: Cache Ceres Solver
       id: cache-ceres
@@ -96,6 +97,8 @@ jobs:
       run: |
         cd build
         make -j$(nproc)
+        # The GUI is skipped if Qt is not found, which must not go unnoticed here
+        test -x ezcalib_gui
 
     - name: Test
       run: |
