@@ -83,6 +83,7 @@ target_link_libraries(ethz_apriltag2_lib
 
 add_library(ezcalib_core STATIC
               src/ezcalibrator.cpp
+              src/calib_report.cpp
               src/camera.cpp)
 
 target_include_directories(ezcalib_core
@@ -104,6 +105,55 @@ target_link_libraries(ezcalib_core
 add_executable(${PROJECT_NAME} apps/ezcalib.cpp)
 target_link_libraries(${PROJECT_NAME} PRIVATE ezcalib_core)
 
+#########
+## GUI ##
+#########
+
+option(EZCALIB_BUILD_GUI "Build the GUI (requires Qt 5 or 6)" ON)
+
+if(EZCALIB_BUILD_GUI)
+  find_package(QT NAMES Qt6 Qt5 COMPONENTS Widgets QUIET)
+  if(QT_FOUND)
+    find_package(Qt${QT_VERSION_MAJOR} COMPONENTS Widgets QUIET)
+  endif()
+  if(NOT TARGET Qt${QT_VERSION_MAJOR}::Widgets)
+    message(WARNING "Qt not found: the GUI will not be built. Install qt6-base-dev or qtbase5-dev to build it.")
+    set(EZCALIB_BUILD_GUI OFF)
+  endif()
+endif()
+
+if(EZCALIB_BUILD_GUI)
+  message(STATUS "Found Qt ${QT_VERSION}: building the GUI")
+
+  add_library(ezcalib_gui_core STATIC
+                gui/calib_config.cpp
+                gui/calib_runner.cpp
+                gui/camera_model.cpp
+                gui/charts.cpp
+                gui/config_panel.cpp
+                gui/image_view.cpp
+                gui/main_window.cpp)
+  set_target_properties(ezcalib_gui_core PROPERTIES AUTOMOC ON)
+  target_include_directories(ezcalib_gui_core PUBLIC ${PROJECT_SOURCE_DIR}/gui)
+  target_link_libraries(ezcalib_gui_core PUBLIC ezcalib_core Qt${QT_VERSION_MAJOR}::Widgets)
+
+  # The calibration is run by the CLI executable, which must be next to the GUI
+  add_dependencies(ezcalib_gui_core ${PROJECT_NAME})
+
+  # OpenCV's highgui might use another version of Qt: do not load it, as the GUI does not need it
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_libraries(ezcalib_gui_core PUBLIC "-Wl,--as-needed")
+  endif()
+
+  add_executable(ezcalib_gui gui/main.cpp)
+  target_link_libraries(ezcalib_gui PRIVATE ezcalib_gui_core)
+  set_target_properties(ezcalib_gui PROPERTIES
+      INSTALL_RPATH "$ORIGIN/../lib"
+      INSTALL_RPATH_USE_LINK_PATH FALSE
+  )
+  install(TARGETS ezcalib_gui DESTINATION ${CMAKE_INSTALL_PREFIX}/bin)
+endif()
+
 ###########
 ## Tests ##
 ###########
@@ -113,6 +163,13 @@ if(BUILD_TESTING)
   add_executable(test_synthetic_calib tests/test_synthetic_calib.cpp)
   target_link_libraries(test_synthetic_calib PRIVATE ezcalib_core)
   add_test(NAME synthetic_calib COMMAND test_synthetic_calib)
+
+  if(EZCALIB_BUILD_GUI)
+    add_executable(test_gui tests/test_gui.cpp)
+    target_link_libraries(test_gui PRIVATE ezcalib_gui_core)
+    add_test(NAME gui_matches_cli COMMAND test_gui)
+    set_tests_properties(gui_matches_cli PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  endif()
 endif()
 
 

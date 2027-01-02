@@ -3,6 +3,7 @@
 #include <fstream>
 #include <opencv2/core/eigen.hpp>
 
+#include "calib_report.hpp"
 #include "ezcalibrator.hpp"
 namespace fs = std::experimental::filesystem;
 
@@ -189,14 +190,34 @@ runApp(int argc, char* argv[])
 
   std::cout << "\n_cpp_version: " << __cplusplus << "\n";
 
-  if (argc < 2)
+  std::vector<std::string> v_args;
+  std::string              report_path;
+  bool                     valid_args = true;
+  for (int i = 1; i < argc; ++i)
   {
-    std::cout << "\nUsage: ./ezcalib calib_config_path (optionnal: out_calib_file_path)\n";
+    const std::string arg = argv[i];
+    if (arg != "--report")
+      v_args.push_back(arg);
+    else if (i + 1 < argc)
+      report_path = argv[++i];
+    else
+      valid_args = false;
+  }
+
+  if (v_args.empty() || !valid_args)
+  {
+    std::cout << "\nUsage: ./ezcalib calib_config_path (optionnal: out_calib_file_path) (optionnal: --report out_report_path.json)\n";
     exit(-1);
   }
 
+  if (!report_path.empty())
+  {
+    // The program reading the report (e.g. the GUI) might follow the progress through a pipe
+    std::cout << std::unitbuf;
+  }
+
   // Setup Calib Problem
-  const std::string calib_config_path = argv[1];
+  const std::string calib_config_path = v_args[0];
 
   EZCalibrator ezmono_calibrator(calib_config_path);
 
@@ -213,13 +234,15 @@ runApp(int argc, char* argv[])
     ezmono_calibrator.runMultiCameraCalib(v_cameras);
   }
 
-  if (argc > 2)
-  {
-    const std::string out_calib_path = argv[2];
-    writeCamerasCalib(v_cameras, out_calib_path);
-  }
+  if (v_args.size() > 1)
+    writeCamerasCalib(v_cameras, v_args[1]);
   else
     writeCamerasCalib(v_cameras);
+
+  if (!report_path.empty())
+  {
+    writeCalibReport(makeCalibReport(v_cameras, ezmono_calibrator.getTargetCoords()), report_path);
+  }
 
   return 0;
 }

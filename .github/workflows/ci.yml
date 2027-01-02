@@ -36,7 +36,8 @@ jobs:
           libgoogle-glog-dev \
           libgflags-dev \
           libatlas-base-dev \
-          libsuitesparse-dev
+          libsuitesparse-dev \
+          qt6-base-dev
 
     - name: Cache Ceres Solver
       id: cache-ceres
