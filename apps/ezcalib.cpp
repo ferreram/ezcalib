@@ -171,6 +171,8 @@ writeCamerasCalib(const std::vector<Camera>& _v_cameras, const std::string& _out
       const Eigen::Matrix<double, 3, 4> T_cam0_2_cam = cam.m_T_cam0_2_cam.matrix3x4();
 
       cam_calib_file << "  #Transformation from cam0 frame to cam #" + std::to_string(i) + " frame.\n";
+      cam_calib_file << "  #Translation +/- [" << cam.m_trans_std[0] << ", " << cam.m_trans_std[1] << ", " << cam.m_trans_std[2]
+                     << "], rotation (degrees) +/- [" << cam.m_rot_std_deg[0] << ", " << cam.m_rot_std_deg[1] << ", " << cam.m_rot_std_deg[2] << "]\n";
       cam_calib_file << "  #Median error of its " << cam.m_v_pair_errors.size() << " image pairs: " << cam.m_pairs_med_err << " px.\n";
       cam_calib_file << "  T_cam0_2_cam: [";
       for (int r = 0; r < 3; ++r)

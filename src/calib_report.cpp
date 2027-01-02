@@ -40,6 +40,11 @@ makeCalibReport(const std::vector<Camera>& _v_cameras, const std::vector<Eigen::
         for (int c = 0; c < 4; ++c)
           cam_report.v_T_cam0_2_cam.push_back(T_cam0_2_cam(r, c));
     }
+    if (cam.m_is_registered && cam.m_trans_std.minCoeff() > 0.)
+    {
+      cam_report.v_trans_std.assign(cam.m_trans_std.data(), cam.m_trans_std.data() + 3);
+      cam_report.v_rot_std_deg.assign(cam.m_rot_std_deg.data(), cam.m_rot_std_deg.data() + 3);
+    }
     cam_report.v_pairs        = cam.m_v_pair_errors;
     cam_report.pairs_med_err  = cam.m_pairs_med_err;
     cam_report.pairs_rmse_err = cam.m_pairs_rmse_err;
@@ -103,12 +108,14 @@ writeCalibReport(const CalibReport& _report, const std::string& _path)
     file << "distortion" << cam.v_dist;
     file << "distortion_std" << cam.v_dist_std;
     file << "T_cam0_2_cam" << cam.v_T_cam0_2_cam;
+    file << "translation_std" << cam.v_trans_std;
+    file << "rotation_std_deg" << cam.v_rot_std_deg;
     file << "pairs_median_error" << cam.pairs_med_err;
     file << "pairs_rmse" << cam.pairs_rmse_err;
     file << "pairs" << "[";
     for (const auto& pair : cam.v_pairs)
     {
-      file << "{" << "image" << pair.img_name << "median_error" << pair.med_err << "}";
+      file << "{" << "image" << pair.img_name << "reference_camera" << pair.ref_cam << "median_error" << pair.med_err << "}";
     }
     file << "]";
     file << "views" << "[";
@@ -154,6 +161,8 @@ readCalibReport(const std::string& _path)
     for (const auto& cam_node : file["cameras"])
     {
       CameraReport cam;
+      cam_node["translation_std"] >> cam.v_trans_std;
+      cam_node["rotation_std_deg"] >> cam.v_rot_std_deg;
       cam.id                = cam_node["id"].empty() ? static_cast<int>(report.v_cameras.size()) : static_cast<int>(cam_node["id"]);
       cam.input_images_path = cam_node["input_images_folder"].string();
       cam.dist_model        = cam_node["dist_model"].string();
@@ -165,6 +174,10 @@ readCalibReport(const std::string& _path)
       cam_node["distortion_std"] >> cam.v_dist_std;
       cam_node["T_cam0_2_cam"] >> cam.v_T_cam0_2_cam;
 
+      if (cam.v_trans_std.size() != cam.v_rot_std_deg.size() || (!cam.v_trans_std.empty() && cam.v_trans_std.size() != 3))
+      {
+        throw std::runtime_error("incomplete uncertainties of the transformation");
+      }
       if (cam.v_intrinsics.size() != 4 || cam.v_intrinsics_std.size() != 4 || cam.v_dist.empty()
           || cam.v_dist_std.size() != cam.v_dist.size() || (cam.v_T_cam0_2_cam.size() != 12 && !cam.v_T_cam0_2_cam.empty()) || cam.img_size.area() <= 0)
       {
@@ -173,7 +186,7 @@ readCalibReport(const std::string& _path)
 
       for (const auto& pair_node : cam_node["pairs"])
       {
-        cam.v_pairs.push_back({pair_node["image"].string(), pair_node["median_error"].real()});
+        cam.v_pairs.push_back({pair_node["image"].string(), static_cast<int>(pair_node["reference_camera"]), pair_node["median_error"].real()});
       }
       if (!cam.v_pairs.empty())
       {

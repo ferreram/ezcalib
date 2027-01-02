@@ -371,6 +371,14 @@ testMultiCamera(const fs::path& _dir, const std::string& _config)
     check(cam.m_is_registered && cam.m_v_warnings.empty(), name + " is registered without warning");
     checkNear(err.translation().norm() * 1000., 0., 1., name + " translation error (mm)");
     checkNear(err.so3().log().norm() * 180. / M_PI, 0., 0.1, name + " rotation error (deg)");
+
+    // The errors must be consistent with the uncertainties
+    const Eigen::Vector3d trans_err = cam.m_T_cam0_2_cam.translation() - v_T_cam0_2_cam[_i].translation();
+    const Eigen::Vector3d rot_err   = err.so3().log() * 180. / M_PI;
+    check(cam.m_trans_std.minCoeff() > 0. && cam.m_trans_std.maxCoeff() < 1e-3 && trans_err.cwiseQuotient(cam.m_trans_std).cwiseAbs().maxCoeff() < 4.,
+          name + " translation error / std: " + std::to_string(trans_err.cwiseQuotient(cam.m_trans_std).cwiseAbs().maxCoeff()));
+    check(cam.m_rot_std_deg.minCoeff() > 0. && cam.m_rot_std_deg.maxCoeff() < 0.1 && rot_err.cwiseQuotient(cam.m_rot_std_deg).cwiseAbs().maxCoeff() < 4.,
+          name + " rotation error / std: " + std::to_string(rot_err.cwiseQuotient(cam.m_rot_std_deg).cwiseAbs().maxCoeff()));
     check(cam.m_v_pair_errors.size() == 15 && cam.m_pairs_med_err > 0. && cam.m_pairs_med_err < 0.15 && cam.m_pairs_rmse_err < 0.2,
           name + " median error of the pairs (px): " + std::to_string(cam.m_pairs_med_err));
   };
@@ -396,7 +404,7 @@ testMultiCamera(const fs::path& _dir, const std::string& _config)
   rename([](const int _i) { return imgName(_i == 4 ? 5 : _i == 5 ? 4 : _i); });
   run();
   check_good(1, "two images swapped");
-  check_warning(2, "2 out of 15 image pairs of cam0 and cam2 do not match the other ones: im005.png im004.png.", "two images swapped");
+  check_warning(2, "2 out of 15 image pairs of cam2 do not match the other ones: im004.png im005.png.", "two images swapped");
 
   rename([](const int _i) { return _i == 7 ? imgName(_i) : "other_" + imgName(_i); });
   run();
@@ -409,7 +417,26 @@ testMultiCamera(const fs::path& _dir, const std::string& _config)
   check(!v_cams[2].m_is_registered, "no common image: cam2 is not registered");
   check_warning(2, "No usable image pair", "no common image");
 
+  // cam2 never sees the target at the same time as cam0, but it does with cam1
   rename(imgName);
+  for (int i = 0; i < 15; ++i)
+  {
+    if (i >= 8)
+      v_cams[0].m_v_calib_frames[i].m_img_name += "_other";
+    else
+      v_cams[2].m_v_calib_frames[i].m_img_name += "_other";
+  }
+  run();
+  const Sophus::SE3d chain_err = v_cams[2].m_T_cam0_2_cam * v_T_cam0_2_cam[2].inverse();
+  check(v_cams[2].m_is_registered && v_cams[2].m_v_warnings.empty(), "no common image with cam0: cam2 is registered through cam1");
+  checkNear(chain_err.translation().norm() * 1000., 0., 1.5, "no common image with cam0: cam2 translation error (mm)");
+  checkNear(chain_err.so3().log().norm() * 180. / M_PI, 0., 0.15, "no common image with cam0: cam2 rotation error (deg)");
+  check(v_cams[2].m_v_pair_errors.size() == 7 && v_cams[2].m_v_pair_errors[0].ref_cam == 1 && v_cams[2].m_pairs_med_err < 0.15,
+        "no common image with cam0: the image pairs of cam2 are with cam1");
+  for (int i = 0; i < 15; ++i)
+    for (const int cam : {0, 2})
+      v_cams[cam].m_v_calib_frames[i].m_img_name = imgName(i);
+
   v_cams[1].m_is_calibrated = false;
   run();
   check(!v_cams[1].m_is_registered, "cam1 not calibrated: it is not registered");

@@ -344,7 +344,8 @@ testCalibration(const QString& _dir, const QString& _screenshots)
         "only the calibrated cameras are written");
   check(partial_report.v_cameras.size() == 2 && partial_report.v_cameras[1].id == 2 && partial_report.v_warnings.size() == 1
             && partial_report.v_cameras[1].v_pairs.size() >= 10 && partial_report.v_cameras[1].pairs_med_err > 0.
-            && partial_report.v_cameras[1].pairs_med_err < 0.3,
+            && partial_report.v_cameras[1].pairs_med_err < 0.3 && partial_report.v_cameras[1].v_pairs[0].ref_cam == 0
+            && partial_report.v_cameras[1].v_trans_std.size() == 3 && partial_report.v_cameras[1].v_rot_std_deg.size() == 3,
         "the report has the warning and the errors of the image pairs");
   auto* cam_list = window.findChild<QComboBox*>("cameras");
   cam_list->setCurrentIndex(1);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+
 #include "camera.hpp"
 
 #include "target_detectors/aprilgrid_detector.hpp"
@@ -23,8 +25,8 @@ public:
   // Calibrate the camera from its current views
   void calibrateViews(Camera* _pcamera);
 
-  // Register the cameras with respect to cam0. The ones that can not be registered only get a warning,
-  // see Camera::m_is_registered.
+  // Register the cameras with respect to cam0, and refine their calibration all together. The ones that can not
+  // be registered only get a warning and keep their calibration, see Camera::m_is_registered.
   void runMultiCameraCalib(std::vector<Camera>& _v_cameras);
 
   const std::vector<Eigen::Vector3d>& getTargetCoords() const { return m_pcalib_detector->getTargetCoords(); }
@@ -49,8 +51,23 @@ private:
                              const std::vector<double>& _pp_param,
                              const std::vector<double>& _dist_param);
 
-  // Compute the errors of the image pairs used to register the camera, and warn if they are inconsistent
-  void checkRegistration(Camera& _camera, const size_t _cam_id, const std::vector<std::pair<const CalibFrame*, const CalibFrame*>>& _v_pairs) const;
+  // Well fitted views of each camera (or null) for each image name
+  using ViewsMap = std::map<std::string, std::vector<CalibFrame*>>;
+
+  // Compute the initial transformations, directly from cam0 or through other cameras. Returns the number of
+  // image pairs of the weakest link between cam0 and each camera.
+  std::vector<size_t> initRegistration(std::vector<Camera>& _v_cameras, const ViewsMap& _map_views) const;
+
+  // Optimize the intrinsics, the transformations and the poses of the target together.
+  // The views whose error is above _max_pair_err (in pixels) from the other cameras are not linked to them.
+  void optimizeRig(std::vector<Camera>& _v_cameras, const ViewsMap& _map_views, const double _max_pair_err) const;
+
+  double computePairError(const Camera& _camera, const CalibFrame& _view, const Sophus::SE3d& _T_world_2_cam0) const;
+  std::vector<size_t> getInlierCorners(const Camera& _camera, const CalibFrame& _view) const;
+  void refineViewPose(const Camera& _camera, CalibFrame& _view) const;
+
+  // Compute the errors of the image pairs of the camera, and warn if they are inconsistent
+  void checkRegistration(std::vector<Camera>& _v_cameras, const size_t _cam_id, const ViewsMap& _map_views, const size_t _nb_links) const;
 
   void setupCalibrationProblem(const std::string& _config_file_path);
 

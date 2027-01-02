@@ -992,9 +992,20 @@ MainWindow::updateSummary()
                 .arg(std::sqrt(v_T[3] * v_T[3] + v_T[7] * v_T[7] + v_T[11] * v_T[11]), 0, 'f', 5)
                 .arg(angle, 0, 'f', 3);
 
+    if (!cam.v_trans_std.empty())
+    {
+      html += QString("<p>Std along x / y / z: ± %1 / %2 / %3 m<br/>Std around x / y / z: ± %4 / %5 / %6 degrees</p>")
+                  .arg(cam.v_trans_std[0], 0, 'f', 6)
+                  .arg(cam.v_trans_std[1], 0, 'f', 6)
+                  .arg(cam.v_trans_std[2], 0, 'f', 6)
+                  .arg(cam.v_rot_std_deg[0], 0, 'f', 4)
+                  .arg(cam.v_rot_std_deg[1], 0, 'f', 4)
+                  .arg(cam.v_rot_std_deg[2], 0, 'f', 4);
+    }
+
     if (!cam.v_pairs.empty())
     {
-      html += QString("<p>Estimated from %1 image pair(s). Errors when the target is placed from the image of camera 0: "
+      html += QString("<p>%1 image pair(s). Errors when the target is placed from the image of another camera: "
                       "median %2 px, RMS %3 px</p>")
                   .arg(cam.v_pairs.size())
                   .arg(cam.pairs_med_err, 0, 'f', 3)
@@ -1004,14 +1015,15 @@ MainWindow::updateSummary()
       for (const auto& pair : cam.v_pairs)
       {
         if (pair.med_err > CalibFrame::kMaxMedErr)
-          bad_pairs += QString("<tr><td>%1</td><td align='right'>%2</td></tr>")
+          bad_pairs += QString("<tr><td>%1</td><td align='right'>%2</td><td align='right'>%3</td></tr>")
                            .arg(QString::fromStdString(pair.img_name).toHtmlEscaped())
+                           .arg(pair.ref_cam)
                            .arg(pair.med_err, 0, 'f', 3);
       }
       if (!bad_pairs.isEmpty())
       {
         html += "<h4>Image pairs that do not match this transformation</h4>" + kTable
-                + "<tr><th align='left'>Image</th><th align='right'>Median error (px)</th></tr>" + bad_pairs + "</table>";
+                + "<tr><th align='left'>Image</th><th align='right'>Compared to camera</th><th align='right'>Median error (px)</th></tr>" + bad_pairs + "</table>";
       }
     }
   }
