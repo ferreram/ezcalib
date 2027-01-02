@@ -59,10 +59,8 @@ struct TrueCam
 };
 
 // Viewing ray (z = 1) of every subpixel, computed with OpenCV to be independent from EZCalib's models
-static const int kSub = 2;
-
 static std::vector<cv::Point2d>
-computeRays(const TrueCam& _cam)
+computeRays(const TrueCam& _cam, const int kSub = 2)
 {
   std::vector<cv::Point2d> v_px, v_rays;
   for (int v = 0; v < _cam.size.height * kSub; ++v)
@@ -77,8 +75,21 @@ computeRays(const TrueCam& _cam)
   return v_rays;
 }
 
+// Gray level of the chessboard at the given position (in meters)
+static float
+chessboardColor(const double _x, const double _y)
+{
+  const double x = _x / kSquare, y = _y / kSquare;
+  if (x > 0. && y > 0. && x < kCols && y < kRows)
+    return (static_cast<int>(x) + static_cast<int>(y)) % 2 ? 235.f : 20.f;
+  if (x > -1. && y > -1. && x < kCols + 1 && y < kRows + 1)
+    return 235.f;
+  return 130.f;
+}
+
 static cv::Mat
-render(const TrueCam& _cam, const std::vector<cv::Point2d>& _v_rays, const Sophus::SE3d& _T_board_2_cam, cv::RNG& _rng)
+render(const TrueCam& _cam, const std::vector<cv::Point2d>& _v_rays, const Sophus::SE3d& _T_board_2_cam, cv::RNG& _rng,
+       const std::function<float(double, double)>& _color = chessboardColor, const int kSub = 2)
 {
   const Eigen::Matrix3d R = _T_board_2_cam.rotationMatrix();
   const Eigen::Vector3d t = _T_board_2_cam.translation();
@@ -89,13 +100,7 @@ render(const TrueCam& _cam, const std::vector<cv::Point2d>& _v_rays, const Sophu
     const Eigen::Vector3d ray(_v_rays[i].x, _v_rays[i].y, 1.);
     const Eigen::Vector3d pt = R.transpose() * (ray * (R.col(2).dot(t) / R.col(2).dot(ray)) - t);
 
-    const double x = pt[0] / kSquare, y = pt[1] / kSquare;
-    float        col = 130.f;
-    if (x > 0. && y > 0. && x < kCols && y < kRows)
-      col = (static_cast<int>(x) + static_cast<int>(y)) % 2 ? 235.f : 20.f;
-    else if (x > -1. && y > -1. && x < kCols + 1 && y < kRows + 1)
-      col = 235.f;
-    big.at<float>(i) = col;
+    big.at<float>(i) = _color(pt[0], pt[1]);
   }
 
   cv::Mat img, noise(_cam.size, CV_32F);
@@ -300,7 +305,7 @@ makeCamera(const fs::path& _dir, const TrueCam& _ref, EZCalibrator& _calibrator,
 
 // Calibrate the camera and check the content of the log
 static void
-calibrateAndCheckLog(EZCalibrator& _calibrator, Camera& _cam, const std::string& _expected_log, const std::string& _name)
+calibrateAndCheckLog(EZCalibrator& _calibrator, Camera& _cam, const std::vector<std::string>& _v_expected_logs, const std::string& _name)
 {
   std::ostringstream log;
   std::streambuf*    p_cout_buf = std::cout.rdbuf(log.rdbuf());
@@ -315,7 +320,8 @@ calibrateAndCheckLog(EZCalibrator& _calibrator, Camera& _cam, const std::string&
   }
   std::cout.rdbuf(p_cout_buf);
   std::cout << log.str();
-  check(log.str().find(_expected_log) != std::string::npos, _name + ": log contains \"" + _expected_log + "\"");
+  for (const auto& expected_log : _v_expected_logs)
+    check(log.str().find(expected_log) != std::string::npos, _name + ": log contains \"" + expected_log + "\"");
 }
 
 // Each outlier is {view, corner}
@@ -338,7 +344,7 @@ testOutliers(const fs::path& _dir, const std::string& _config, const std::vector
   Camera cam = makeCamera(_dir, ref, calibrator, v_corners);
   const size_t nb_corners = v_corners.size() * v_corners[0].size();
   calibrateAndCheckLog(calibrator, cam,
-                       "Final Obs used: " + std::to_string(nb_corners - _v_outliers.size()) + " out of " + std::to_string(nb_corners) + " corners, 15 out of 15 views",
+                       {"Final Obs used: " + std::to_string(nb_corners - _v_outliers.size()) + " out of " + std::to_string(nb_corners) + " corners, 15 out of 15 views"},
                        _name);
 
   for (size_t i = 0; i < v_corners.size(); ++i)
@@ -357,6 +363,25 @@ testOutliers(const fs::path& _dir, const std::string& _config, const std::vector
   checkNear(K.m_fx_std / K_clean.m_fx_std, 1., 0.1, _name + ": focal std ratio with / without outlier");
 }
 
+// Angle (in degrees) between the initial orientation of the target and the one fitted with the true calibration
+static double
+initialPoseError(const CalibFrame& _frame, const TrueCam& _ref)
+{
+  std::vector<cv::Point3d> v_pts;
+  std::vector<cv::Point2d> v_px;
+  for (int r = 1; r < kRows; ++r)
+    for (int c = 1; c < kCols; ++c)
+      v_pts.emplace_back(c * kSquare, r * kSquare, 0.);
+  for (const auto& px : _frame.m_v_corners_px)
+    v_px.emplace_back(px.x, px.y);
+
+  const cv::Matx33d K(_ref.f, 0., _ref.cx, 0., _ref.f, _ref.cy, 0., 0., 1.);
+  cv::Vec3d         rvec, tvec;
+  cv::solvePnP(v_pts, v_px, K, _ref.dist, rvec, tvec, false, cv::SOLVEPNP_ITERATIVE);
+  const Sophus::SO3d R = Sophus::SO3d::exp(Eigen::Vector3d(rvec[0], rvec[1], rvec[2]));
+  return (_frame.m_T_world_2_cam.so3() * R.inverse()).log().norm() * 180. / M_PI;
+}
+
 static void
 testPoseRecovery(const fs::path& _dir, const std::string& _config)
 {
@@ -365,14 +390,22 @@ testPoseRecovery(const fs::path& _dir, const std::string& _config)
 
   Camera cam = makeCamera(_dir, ref, calibrator, makeCorners(ref, makePoses(15, 0.5, 0.9, 0.25)));
 
+  for (const auto& frame : cam.m_v_calib_frames)
+  {
+    // The initial poses ignore the distortion, so they are only expected to be roughly right
+    const double err = initialPoseError(frame, ref);
+    check(err < 15., "pose recovery: initial pose of " + frame.m_img_name + " is off by " + std::to_string(err) + " deg");
+  }
+
+  // A pose that is much too far: the optimization can not converge from it, it has to be recomputed
+  cam.m_v_calib_frames[4].m_T_world_2_cam.translation().z() += 20.;
+
   // Corners that do not match the target
   auto& v_px = cam.m_v_calib_frames[9].m_v_corners_px;
   std::shuffle(v_px.begin(), v_px.end(), std::mt19937(5));
 
-  calibrateAndCheckLog(calibrator, cam, "Final Obs used: 924 out of 990 corners, 14 out of 15 views", "pose recovery");
+  calibrateAndCheckLog(calibrator, cam, {"Pose recomputed for view: im004.png", "Final Obs used: 924 out of 990 corners, 14 out of 15 views"}, "pose recovery");
 
-  // The initial pose of im011 ignores the distortion and is too wrong for the optimization to converge:
-  // it has to be recomputed
   for (const auto& frame : cam.m_v_calib_frames)
   {
     if (frame.m_img_name == imgName(9))
@@ -381,6 +414,100 @@ testPoseRecovery(const fs::path& _dir, const std::string& _config)
       check(frame.rmse_err < 0.2, "pose recovery: " + frame.m_img_name + " is well fitted (RMSE " + std::to_string(frame.rmse_err) + " px)");
   }
   checkCamera(cam, ref, 0.4, "pose recovery");
+}
+
+// AprilGrid seen by the tests: 4 x 5 tags of 6 cm
+static const int    kTagRows = 4, kTagCols = 5;
+static const double kTagSize = 0.06, kTagSpace = 0.25, kTagGap = kTagSize * kTagSpace;
+
+// The origin is the bottom-left corner of tag 0 and y goes down, as in the target coordinates of EZCalib
+static float
+aprilgridColor(const double _x, const double _y)
+{
+  const double pitch = kTagSize + kTagGap;
+  const double x = _x + kTagGap, y = kTagGap - _y; // from the bottom-left corner of the grid, y goes up
+  const double width = kTagCols * pitch + kTagGap, height = kTagRows * pitch + kTagGap;
+  if (x < 0. || y < 0. || x >= width || y >= height)
+    return x > -kTagSize && y > -kTagSize && x < width + kTagSize && y < height + kTagSize ? 235.f : 130.f;
+
+  const int    c = static_cast<int>(x / pitch), r = static_cast<int>(y / pitch);
+  const double u = x - c * pitch - kTagGap, v = y - r * pitch - kTagGap;
+  if (u < 0. && v < 0.)
+    return 20.f; // black squares between the tags
+  if (u < 0. || v < 0.)
+    return 235.f;
+
+  const int bit_x = static_cast<int>(u / kTagSize * 10.) - 2, bit_y = 7 - static_cast<int>(v / kTagSize * 10.);
+  if (bit_x < 0 || bit_x > 5 || bit_y < 0 || bit_y > 5)
+    return 20.f;
+  const unsigned long long code = AprilTags::tagCodes36h11.codes[r * kTagCols + c];
+  return (code >> (35 - 6 * bit_y - bit_x)) & 1ull ? 235.f : 20.f;
+}
+
+// Small tags: the fixed refinement window includes other details of the grid, the adaptive one must not
+static void
+testSmallTags(const fs::path& _dir)
+{
+  const TrueCam     ref{{800, 500}, 440., 408., 244., {-0.28, 0.07, 0.0005, -0.0003}, false};
+  const cv::Matx33d K(ref.f, 0., ref.cx, 0., ref.f, ref.cy, 0., 0., 1.);
+  const cv::Vec3d   zero(0., 0., 0.);
+
+  // Same poses as the chessboard, which has a similar size, but further
+  const Sophus::SE3d board_offset(Sophus::SO3d(), Eigen::Vector3d(0.12, 0.28, 0.));
+  const auto         v_poses = makePoses(8, 1.0, 1.3, 0.3);
+
+  fs::create_directories(_dir / "aprilgrid");
+  cv::RNG    rng(7);
+  const auto v_rays = computeRays(ref, 3);
+  for (size_t i = 0; i < v_poses.size(); ++i)
+    cv::imwrite((_dir / "aprilgrid" / imgName(i)).string(), render(ref, v_rays, v_poses[i] * board_offset, rng, aprilgridColor, 3));
+
+  for (const std::string option : {"", "adaptive_subpix_window: 0\n", "adaptive_subpix_window: 1\n"})
+  {
+    const std::string config = (_dir / "aprilgrid.yaml").string();
+    std::ofstream(config) << "%YAML 1.0\n---\ntarget_type: \"aprilgrid\"\ntarget_nb_rows: " << kTagRows << "\ntarget_nb_cols: " << kTagCols
+                          << "\ntag_size: " << kTagSize << "\ntag_space: " << kTagSpace << "\ndebug: 0\n" << option;
+
+    EZCalibrator calibrator(config);
+    Camera       cam((_dir / "aprilgrid").string(), true, "radtan4", 80.);
+    calibrator.runCalibration(&cam);
+
+    // Compare the detected corners to their true position
+    int nb_corners = 0, nb_bad_corners = 0;
+    for (const auto& frame : cam.m_v_calib_frames)
+    {
+      const Sophus::SE3d       T = v_poses[std::stoi(frame.m_img_name.substr(2, 3))] * board_offset;
+      std::vector<cv::Point3d> v_pts;
+      std::vector<cv::Point2d> v_px;
+      for (int r = 0; r < kTagRows; ++r)
+        for (int c = 0; c < kTagCols; ++c)
+          for (const auto& corner : {cv::Point2d(0., 0.), cv::Point2d(1., 0.), cv::Point2d(1., -1.), cv::Point2d(0., -1.)})
+          {
+            const double          pitch = kTagSize + kTagGap;
+            const Eigen::Vector3d pt = T * Eigen::Vector3d(c * pitch + corner.x * kTagSize, -r * pitch + corner.y * kTagSize, 0.);
+            v_pts.emplace_back(pt[0], pt[1], pt[2]);
+          }
+      cv::projectPoints(v_pts, zero, zero, K, ref.dist, v_px);
+      for (size_t i = 0; i < v_px.size(); ++i)
+      {
+        const cv::Point2f& px = frame.m_v_corners_px[i];
+        if (px.x < 0.f)
+          continue; // tag not detected
+        ++nb_corners;
+        nb_bad_corners += cv::norm(cv::Point2d(px.x, px.y) - v_px[i]) > 0.5;
+      }
+    }
+
+    const double      bad_ratio = nb_corners > 0 ? static_cast<double>(nb_bad_corners) / nb_corners : 1.;
+    const bool        adaptive = option.find(": 1") != std::string::npos;
+    const std::string name = std::string("small tags, ") + (option.empty() ? "default" : adaptive ? "adaptive" : "fixed") + " window: ";
+    check(nb_corners > 400, name + std::to_string(nb_corners) + " corners detected");
+    check(adaptive ? bad_ratio < 0.02 : bad_ratio > 0.2, name + std::to_string(100. * bad_ratio) + "% of the corners are off by more than 0.5 px");
+  }
+
+  const std::string config = (_dir / "aprilgrid.yaml").string();
+  std::ofstream(config, std::ios::app) << "subpix_window_ratio: 0.\n";
+  checkThrows([&] { EZCalibrator calibrator(config); }, "subpix_window_ratio rejected: 0");
 }
 
 static void
@@ -422,6 +549,7 @@ main()
     testOutliers(dir, config, {{5, 30}}, "one outlier in one view");
     testOutliers(dir, config, {{3, 0}, {3, 40}, {8, 12}, {8, 65}}, "two outliers in two views");
     testPoseRecovery(dir, config);
+    testSmallTags(dir);
     testStereo(dir, config);
     testFisheye(dir, config);
   }
