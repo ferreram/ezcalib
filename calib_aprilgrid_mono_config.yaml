@@ -17,4 +17,9 @@ target_nb_cols: 9
 tag_size: 0.035
 tag_space: 0.3 # ratio of size of tags wrt. size of space between tags.
 
+# Corner refinement window (optional): 1 to adapt it to the size of the tags in the images, 0 (default) for a fixed 11x11 px window.
+# Recommended if some tags are smaller than about 40 px.
+adaptive_subpix_window: 1
+subpix_window_ratio: 0.6 # lower for smaller windows (above 0.7, the corners get shifted)
+
 debug: 0

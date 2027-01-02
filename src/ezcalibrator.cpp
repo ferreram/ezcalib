@@ -174,7 +174,7 @@ EZCalibrator::calibrateViews(Camera* _pcamera)
   // Calibrate
   computeCalibration();
 
-  // The initial poses were computed without distortion, which might have failed for some views
+  // The initial poses were computed without distortion, and might be wrong for some views
   recoverBadViews();
 
   // Calibrate again with the recovered views and without the remaining badly fitted ones
@@ -720,6 +720,24 @@ EZCalibrator::computeP3PRansac(
     return false;
   }
 
+  // solvePnPRansac() computes its final pose from the inliers with EPnP, which can be very wrong
+  // with a planar target. Compute it again with the iterative method, which handles planar targets.
+  std::vector<cv::Point2f> v_inliers_unpx;
+  std::vector<cv::Point3f> v_inliers_wpts;
+  v_inliers_unpx.reserve(_v_inliers.size());
+  v_inliers_wpts.reserve(_v_inliers.size());
+  for (const int idx : _v_inliers)
+  {
+    v_inliers_unpx.push_back(v_unpx[idx]);
+    v_inliers_wpts.push_back(v_wpts[idx]);
+  }
+
+  if (!cv::solvePnP(v_inliers_wpts, v_inliers_unpx, cv::Mat::eye(3,3,CV_32F), cv::Mat(), rvec, tvec, false, cv::SOLVEPNP_ITERATIVE))
+  {
+    std::cout << "Pose refinement failed... Skipping frame!\n";
+    return false;
+  }
+
   cv::Mat cvR;
   cv::Rodrigues(rvec, cvR);
 
@@ -984,11 +1002,20 @@ EZCalibrator::setupCalibrationProblem(const std::string& _config_file_path)
     const double tag_size = fsSettings["tag_size"];
     const double tag_space = fsSettings["tag_space"];
 
+    // Optional settings
+    const cv::FileNode node_adaptive = fsSettings["adaptive_subpix_window"];
+    const cv::FileNode node_ratio = fsSettings["subpix_window_ratio"];
+
+    const bool adaptive_subpix_window = node_adaptive.empty() ? false : static_cast<int>(node_adaptive) != 0;
+    const double subpix_window_ratio = node_ratio.empty() ? AprilTagCalibDetector::kDefaultSubpixWindowRatio : node_ratio.real();
+
     m_pcalib_detector = std::make_unique<AprilTagCalibDetector>(nb_rows,
                                                                 nb_cols,
                                                                 tag_size,
                                                                 tag_space,
-                                                                m_debug_display);
+                                                                m_debug_display,
+                                                                adaptive_subpix_window,
+                                                                subpix_window_ratio);
   }
   else if (target_type == "chessboard")
   {
