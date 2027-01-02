@@ -45,8 +45,7 @@ private:
   bool                     m_cancelled = false;
   std::vector<QStringList> m_v_images;
 
-  int     m_cam              = 0;
-  bool    m_cam_is_optimized = false;
+  int     m_cam = 0;
   QString m_img;
 
   // For each camera, whether the target was detected in the processed images

@@ -27,6 +27,9 @@ public:
 
   virtual void displayInfo() const = 0;
 
+  // True if the target looks the same once rotated by 180 degrees, so that its orientation is ambiguous
+  virtual bool isSymmetric() const { return false; }
+
 protected:
   CalibDetector(const bool _debug_display)
     : m_debug_display(_debug_display)

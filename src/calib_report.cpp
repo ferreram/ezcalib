@@ -7,11 +7,23 @@ makeCalibReport(const std::vector<Camera>& _v_cameras, const std::vector<Eigen::
 {
   CalibReport report;
 
-  for (const auto& cam : _v_cameras)
+  for (size_t id = 0; id < _v_cameras.size(); ++id)
   {
+    const auto& cam = _v_cameras[id];
+
+    for (const auto& warning : cam.m_v_warnings)
+    {
+      report.v_warnings.push_back("Camera " + std::to_string(id) + ": " + warning);
+    }
+    if (!cam.m_is_calibrated)
+    {
+      continue;
+    }
+
     const auto& intrinsics = *cam.m_pcalib_params;
 
     CameraReport cam_report;
+    cam_report.id                = static_cast<int>(id);
     cam_report.input_images_path = cam.m_input_images_path;
     cam_report.dist_model        = cam.m_dist_model;
     cam_report.use_mono_focal    = cam.m_use_mono_focal;
@@ -21,10 +33,16 @@ makeCalibReport(const std::vector<Camera>& _v_cameras, const std::vector<Eigen::
     cam_report.v_dist           = cam.m_pdist_params->getDistParameters();
     cam_report.v_dist_std       = cam.m_pdist_params->getDistParamsStd();
 
-    const Eigen::Matrix<double, 3, 4> T_cam0_2_cam = cam.m_T_cam0_2_cam.matrix3x4();
-    for (int r = 0; r < 3; ++r)
-      for (int c = 0; c < 4; ++c)
-        cam_report.v_T_cam0_2_cam.push_back(T_cam0_2_cam(r, c));
+    if (id == 0 || cam.m_is_registered)
+    {
+      const Eigen::Matrix<double, 3, 4> T_cam0_2_cam = cam.m_T_cam0_2_cam.matrix3x4();
+      for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c)
+          cam_report.v_T_cam0_2_cam.push_back(T_cam0_2_cam(r, c));
+    }
+    cam_report.v_pairs        = cam.m_v_pair_errors;
+    cam_report.pairs_med_err  = cam.m_pairs_med_err;
+    cam_report.pairs_rmse_err = cam.m_pairs_rmse_err;
 
     for (const auto& frame : cam.m_v_calib_frames)
     {
@@ -70,10 +88,12 @@ writeCalibReport(const CalibReport& _report, const std::string& _path)
   }
 
   file << "ezcalib_report_version" << CalibReport::kVersion;
+  file << "warnings" << _report.v_warnings;
   file << "cameras" << "[";
   for (const auto& cam : _report.v_cameras)
   {
     file << "{";
+    file << "id" << cam.id;
     file << "input_images_folder" << cam.input_images_path;
     file << "dist_model" << cam.dist_model;
     file << "use_mono_focal" << static_cast<int>(cam.use_mono_focal);
@@ -83,6 +103,14 @@ writeCalibReport(const CalibReport& _report, const std::string& _path)
     file << "distortion" << cam.v_dist;
     file << "distortion_std" << cam.v_dist_std;
     file << "T_cam0_2_cam" << cam.v_T_cam0_2_cam;
+    file << "pairs_median_error" << cam.pairs_med_err;
+    file << "pairs_rmse" << cam.pairs_rmse_err;
+    file << "pairs" << "[";
+    for (const auto& pair : cam.v_pairs)
+    {
+      file << "{" << "image" << pair.img_name << "median_error" << pair.med_err << "}";
+    }
+    file << "]";
     file << "views" << "[";
     for (const auto& view : cam.v_views)
     {
@@ -120,9 +148,13 @@ readCalibReport(const std::string& _path)
       throw std::runtime_error("this is not an EZCalib report, or it comes from another version");
     }
 
+    // The reports written by the previous versions do not have the warnings, the ids and the pairs
+    file["warnings"] >> report.v_warnings;
+
     for (const auto& cam_node : file["cameras"])
     {
       CameraReport cam;
+      cam.id                = cam_node["id"].empty() ? static_cast<int>(report.v_cameras.size()) : static_cast<int>(cam_node["id"]);
       cam.input_images_path = cam_node["input_images_folder"].string();
       cam.dist_model        = cam_node["dist_model"].string();
       cam.use_mono_focal    = static_cast<int>(cam_node["use_mono_focal"]) != 0;
@@ -134,9 +166,19 @@ readCalibReport(const std::string& _path)
       cam_node["T_cam0_2_cam"] >> cam.v_T_cam0_2_cam;
 
       if (cam.v_intrinsics.size() != 4 || cam.v_intrinsics_std.size() != 4 || cam.v_dist.empty()
-          || cam.v_dist_std.size() != cam.v_dist.size() || cam.v_T_cam0_2_cam.size() != 12 || cam.img_size.area() <= 0)
+          || cam.v_dist_std.size() != cam.v_dist.size() || (cam.v_T_cam0_2_cam.size() != 12 && !cam.v_T_cam0_2_cam.empty()) || cam.img_size.area() <= 0)
       {
         throw std::runtime_error("incomplete camera parameters");
+      }
+
+      for (const auto& pair_node : cam_node["pairs"])
+      {
+        cam.v_pairs.push_back({pair_node["image"].string(), pair_node["median_error"].real()});
+      }
+      if (!cam.v_pairs.empty())
+      {
+        cam.pairs_med_err  = cam_node["pairs_median_error"].real();
+        cam.pairs_rmse_err = cam_node["pairs_rmse"].real();
       }
 
       for (const auto& view_node : cam_node["views"])

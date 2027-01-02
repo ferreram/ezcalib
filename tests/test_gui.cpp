@@ -2,6 +2,7 @@
 // With an argument, screenshots of the GUI are saved to this folder.
 
 #include <QApplication>
+#include <QComboBox>
 #include <QEventLoop>
 #include <QFile>
 #include <QProcess>
@@ -114,7 +115,7 @@ renderImages(const QString& _dir, const cv::Size& _size, const double _focal, co
     noise_rng.fill(noise, cv::RNG::NORMAL, 0., 2.);
     cv::add(img, noise, img, cv::noArray(), CV_8U);
 
-    // No target in two consecutive images, after which the calibration skips the next one
+    // No target in two consecutive images: the next one must not be skipped, as it would lose an image pair
     if (i == 4 || i == 5)
       img.setTo(130);
     cv::imwrite(QString("%1/im%2.png").arg(_dir).arg(i, 3, 10, QChar('0')).toStdString(), img);
@@ -289,7 +290,7 @@ testCalibration(const QString& _dir, const QString& _screenshots)
   const auto* table  = window.findChild<QTableWidget*>();
   const auto  status = [&](const int _row) { return table->item(_row, 1)->text(); };
   check(table->rowCount() == 14 && status(0) == "Good" && status(4) == "No target found"
-            && status(5) == "No target found" && status(6) == "Skipped" && status(7) == "Good",
+            && status(5) == "No target found" && status(6) == "Good" && status(7) == "Good",
         "the GUI shows which images are used");
 
   auto* tabs = window.findChild<QTabWidget*>();
@@ -327,6 +328,36 @@ testCalibration(const QString& _dir, const QString& _screenshots)
   QDir(_dir).mkdir("empty");
   cv::imwrite((_dir + "/empty/im000.png").toStdString(), cv::Mat(480, 640, CV_8U, cv::Scalar(130)));
   CalibConfig config = CalibConfig::load(_dir + "/cli_config.yaml");
+
+  // With several cameras, the results of the other ones are kept
+  config.v_cameras.insert(config.v_cameras.begin() + 1, config.v_cameras[0]);
+  config.v_cameras[1].images_folder = _dir + "/empty";
+  config.save(_dir + "/partial_config.yaml");
+  window.openConfig(_dir + "/partial_config.yaml");
+  window.setOutputPath(_dir + "/partial_calib.yaml");
+  check(window.startCalibration().isEmpty() && waitForCalibration(window), "a calibration with a bad camera gives the other ones");
+  const QString     partial_calib  = readFile(_dir + "/partial_calib.yaml");
+  const CalibReport partial_report = readCalibReport((_dir + "/partial_calib_report.json").toStdString());
+  check(partial_calib.contains("\ncam0:") && !partial_calib.contains("\ncam1:") && partial_calib.contains("\ncam2:")
+            && partial_calib.contains("#WARNING! Not calibrated!")
+            && cv::FileStorage((_dir + "/partial_calib.yaml").toStdString(), cv::FileStorage::READ)["cam2"]["T_cam0_2_cam"].size() == 12,
+        "only the calibrated cameras are written");
+  check(partial_report.v_cameras.size() == 2 && partial_report.v_cameras[1].id == 2 && partial_report.v_warnings.size() == 1
+            && partial_report.v_cameras[1].v_pairs.size() >= 10 && partial_report.v_cameras[1].pairs_med_err > 0.
+            && partial_report.v_cameras[1].pairs_med_err < 0.3,
+        "the report has the warning and the errors of the image pairs");
+  auto* cam_list = window.findChild<QComboBox*>("cameras");
+  cam_list->setCurrentIndex(1);
+  check(cam_list->currentText().startsWith("Camera 2") && status(1) == "Good" && status(4) == "No target found",
+        "the GUI shows the right images for the camera that follows the bad one");
+  if (!_screenshots.isEmpty())
+  {
+    for (int i = 0; i < tabs->count(); ++i)
+      if (tabs->tabText(i).contains("aram"))
+        tabs->setCurrentIndex(i);
+    window.grab().save(_screenshots + "/partial.png");
+  }
+
   config.v_cameras.resize(1);
   config.v_cameras[0].images_folder = _dir + "/empty";
   config.save(_dir + "/bad_config.yaml");

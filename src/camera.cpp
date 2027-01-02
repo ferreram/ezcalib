@@ -1,5 +1,6 @@
 #include "camera.hpp"
 
+#include <algorithm>
 #include <experimental/filesystem>
 #include <stdexcept>
 namespace fs = std::experimental::filesystem;
@@ -192,4 +193,16 @@ Camera::displayCameraInfo() const
   std::cout << "\nCurrent Parameters are:\n";
   std::cout << "----------------------------\n";
   displayCalibrationParameters();
+}
+
+
+void
+Camera::addWarning(const std::string& _warning)
+{
+  // Kept on a single line, to be written as a comment in the calibration file
+  std::string warning = _warning;
+  std::replace(warning.begin(), warning.end(), '\n', ' ');
+
+  std::cout << "\nWARNING! " << warning << "\n";
+  m_v_warnings.push_back(warning);
 }
