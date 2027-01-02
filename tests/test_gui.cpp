@@ -201,6 +201,30 @@ testOptionalSettings(const QString& _dir)
 }
 
 static void
+testRefineIntrinsics(const QString& _dir)
+{
+  CalibConfig config;
+  config.v_cameras.resize(2);
+
+  ConfigPanel panel;
+  const auto* combo = panel.findChild<QComboBox*>("refine_intrinsics");
+  for (const std::optional<bool>& refine : {std::optional<bool>(true), std::optional<bool>(false), std::optional<bool>()})
+  {
+    config.refine_intrinsics = refine;
+    config.save(_dir + "/refine_in.yaml");
+    panel.setConfig(CalibConfig::load(_dir + "/refine_in.yaml"));
+    panel.config().save(_dir + "/refine_out.yaml");
+    check(CalibConfig::load(_dir + "/refine_out.yaml").refine_intrinsics == refine
+              && readFile(_dir + "/refine_out.yaml").contains("\nrefine_intrinsics:") == refine.has_value(),
+          "the option to refine the intrinsics is kept by the GUI");
+  }
+  const bool is_shown = combo->isVisibleTo(&panel);
+  config.v_cameras.resize(1);
+  panel.setConfig(config);
+  check(is_shown && !combo->isVisibleTo(&panel), "the option to refine the intrinsics is only shown with several cameras");
+}
+
+static void
 testCalibration(const QString& _dir, const QString& _screenshots)
 {
   QDir(_dir).mkdir("left");
@@ -344,7 +368,8 @@ testCalibration(const QString& _dir, const QString& _screenshots)
         "only the calibrated cameras are written");
   check(partial_report.v_cameras.size() == 2 && partial_report.v_cameras[1].id == 2 && partial_report.v_warnings.size() == 1
             && partial_report.v_cameras[1].v_pairs.size() >= 10 && partial_report.v_cameras[1].pairs_med_err > 0.
-            && partial_report.v_cameras[1].pairs_med_err < 0.3,
+            && partial_report.v_cameras[1].pairs_med_err < 0.3 && partial_report.v_cameras[1].v_pairs[0].ref_cam == 0
+            && partial_report.v_cameras[1].v_trans_std.size() == 3 && partial_report.v_cameras[1].v_rot_std_deg.size() == 3,
         "the report has the warning and the errors of the image pairs");
   auto* cam_list = window.findChild<QComboBox*>("cameras");
   cam_list->setCurrentIndex(1);
@@ -375,6 +400,7 @@ main(int argc, char* argv[])
   {
     testConfig(dir.path());
     testOptionalSettings(dir.path());
+    testRefineIntrinsics(dir.path());
     testCalibration(dir.path(), argc > 1 ? argv[1] : "");
   }
   catch (const std::exception& e)

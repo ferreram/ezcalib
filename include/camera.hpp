@@ -46,10 +46,12 @@ struct CalibFrame
   int nb_outliers = 0;
 };
 
-// Error (in pixels) in the images of a camera, when the target is placed from the image of cam0 taken simultaneously
+// Error (in pixels) in the images of a camera, when the target is placed from the
+// image of another camera taken simultaneously
 struct PairError
 {
   std::string img_name;
+  int ref_cam = 0; // cam0 whenever it sees the target
   double med_err = -1.;
 };
 
@@ -92,7 +94,12 @@ public:
   bool m_is_registered = false;
   Sophus::SE3d m_T_cam0_2_cam;
 
-  // Errors of the image pairs used to register the camera. Unlike the errors of the views, they
+  // Along / around the axes of this camera. Zero if they could not be estimated, or if the transformation is unreliable.
+  bool hasTransformationStd() const { return m_trans_std.minCoeff() > 0. && m_rot_std_deg.minCoeff() > 0.; }
+  Eigen::Vector3d m_trans_std = Eigen::Vector3d::Zero();
+  Eigen::Vector3d m_rot_std_deg = Eigen::Vector3d::Zero();
+
+  // Errors of the image pairs of the camera. Unlike the errors of the views, they
   // depend on the transformation between the cameras.
   std::vector<PairError> m_v_pair_errors;
   double m_pairs_med_err = -1.;

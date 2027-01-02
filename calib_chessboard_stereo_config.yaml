@@ -25,4 +25,8 @@ target_nb_cols: 12
 
 square_size: 0.05
 
+# Multi-camera calibration (optional): 1 (default) to refine the intrinsics and the distortion with all the cameras together,
+# 0 to keep the ones of each camera alone.
+refine_intrinsics: 1
+
 debug: 0

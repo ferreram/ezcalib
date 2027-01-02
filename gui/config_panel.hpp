@@ -54,5 +54,7 @@ private:
   QLineEdit *m_square_size, *m_tag_size, *m_tag_space;
   QComboBox* m_subpix_window;
   QLineEdit* m_subpix_ratio;
+  QWidget*   m_multi_form;
+  QComboBox* m_refine_intrinsics;
   QCheckBox* m_debug;
 };

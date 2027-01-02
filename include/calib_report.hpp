@@ -34,8 +34,9 @@ struct CameraReport
   std::vector<double> v_intrinsics, v_intrinsics_std;  // fx, fy, cx, cy
   std::vector<double> v_dist, v_dist_std;
   std::vector<double> v_T_cam0_2_cam;  // 3x4, row major. Empty if it could not be estimated
+  std::vector<double> v_trans_std, v_rot_std_deg;  // Of T_cam0_2_cam. Empty if they could not be estimated
 
-  // Errors of the image pairs used to estimate the transformation from cam0
+  // Errors of the image pairs between this camera and the other ones
   std::vector<PairError> v_pairs;
   double                 pairs_med_err = -1., pairs_rmse_err = -1.;
 
