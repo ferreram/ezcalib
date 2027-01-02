@@ -1,10 +1,11 @@
-// Runs the same calibration from the GUI and directly with the CLI, and checks that the results are identical.
+// Runs the same calibration from the GUI and directly with the CLI, and checks that the results are the same.
 // With an argument, screenshots of the GUI are saved to this folder.
 
 #include <QApplication>
 #include <QEventLoop>
 #include <QFile>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -34,6 +35,32 @@ readFile(const QString& _path)
 {
   QFile file(_path);
   return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// Checks that two calibration files have the same text, and the same numbers up to _tol.
+// The last digits can change between two runs of the CLI itself, as the sums computed by
+// the threads of Ceres depend on the order in which they finish.
+static bool
+sameCalibration(const QString& _a, const QString& _b, const double _tol)
+{
+  static const QRegularExpression kNumber("-?\\d+\\.\\d+");
+
+  QString text_a = _a, text_b = _b;
+  if (_a.isEmpty() || text_a.replace(kNumber, "#") != text_b.replace(kNumber, "#"))
+  {
+    return false;
+  }
+
+  auto it_a = kNumber.globalMatch(_a), it_b = kNumber.globalMatch(_b);
+  int  nb_numbers = 0;
+  for (; it_a.hasNext() && it_b.hasNext(); ++nb_numbers)
+  {
+    if (!(std::abs(it_a.next().captured().toDouble() - it_b.next().captured().toDouble()) <= _tol))
+    {
+      return false;
+    }
+  }
+  return nb_numbers > 0 && !it_a.hasNext() && !it_b.hasNext();
 }
 
 // Chessboard of 7 x 12 squares of 5 cm
@@ -206,9 +233,11 @@ testCalibration(const QString& _dir, const QString& _screenshots)
   check(cli.state() == QProcess::NotRunning && cli.exitStatus() == QProcess::NormalExit && cli.exitCode() == 0,
         "the calibration succeeds from the CLI");
 
-  const QByteArray cli_calib = readFile(_dir + "/cli_calib.yaml");
-  check(!cli_calib.isEmpty() && cli_calib == readFile(_dir + "/gui_calib.yaml"),
-        "the CLI and the GUI give identical calibration files");
+  const QString cli_calib = readFile(_dir + "/cli_calib.yaml"), gui_calib = readFile(_dir + "/gui_calib.yaml");
+  check(sameCalibration(cli_calib, gui_calib, 1e-6), "the CLI and the GUI give the same calibration");
+  check(!sameCalibration("fx: 1.00001", "fx: 1.00002", 1e-6) && !sameCalibration("fx: 1.0", "fy: 1.0", 1e-6)
+            && sameCalibration("fx: 1.000000001", "fx: 1.000000002", 1e-6),
+        "different calibrations are detected");
 
   // The errors of the report must be the ones of the calibration
   const CalibReport report = readCalibReport((_dir + "/gui_calib_report.json").toStdString());
