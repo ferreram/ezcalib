@@ -2,6 +2,12 @@
 
 #include "base_detector.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
 #include <apriltags/TagDetector.h>
 #include <apriltags/Tag36h11.h>
 
@@ -12,7 +18,9 @@ public:
                         const int _nb_cols,
                         const double _tag_size,
                         const double _tag_space,
-                        const bool _debug_display)
+                        const bool _debug_display,
+                        const bool _adaptive_subpix_window = true,
+                        const double _subpix_window_ratio = kDefaultSubpixWindowRatio)
     : CalibDetector(_debug_display)
     , m_detector(AprilTags::tagCodes36h11)
     , m_nb_rows(_nb_rows)
@@ -20,9 +28,16 @@ public:
     , m_nb_tags(_nb_rows*_nb_cols)
     , m_tag_size(_tag_size)
     , m_tag_space(_tag_space)
+    , m_adaptive_subpix_window(_adaptive_subpix_window)
+    , m_subpix_window_ratio(_subpix_window_ratio)
   {
     assert(m_nb_rows > 0 && m_nb_cols > 0);
     assert(m_tag_size > 0. && m_tag_space > 0.);
+
+    if (!(m_subpix_window_ratio > 0. && m_subpix_window_ratio <= 1.))
+    {
+      throw std::runtime_error("subpix_window_ratio must be in ]0, 1], but is: " + std::to_string(m_subpix_window_ratio));
+    }
 
     setupCalibTarget();
   }
@@ -50,11 +65,15 @@ public:
       }
 
       static const cv::TermCriteria TERM_CRIT(cv::TermCriteria::COUNT + cv::TermCriteria::EPS, 100, 0.05);
-      cv::cornerSubPix(_img, vraw_corners, cv::Size(5,5), cv::Size(-1,-1), TERM_CRIT);
 
       for (size_t i=0ul; i < 4ul; ++i)
       {
-        vcorners[det.id*4ul+i] = vraw_corners[i];
+        const int half_window = m_adaptive_subpix_window ? computeHalfWindow(vraw_corners, i) : kMaxHalfWindow;
+
+        std::vector<cv::Point2f> vcorner(1, vraw_corners[i]);
+        cv::cornerSubPix(_img, vcorner, cv::Size(half_window,half_window), cv::Size(-1,-1), TERM_CRIT);
+
+        vcorners[det.id*4ul+i] = vcorner[0];
       }
     }
 
@@ -85,11 +104,43 @@ public:
     std::cout << "\n- Number of rows: " << m_nb_rows;
     std::cout << "\n- Number of cols: " << m_nb_cols;
     std::cout << "\n- Size of a tag: " << m_tag_size << " m";
-    std::cout << "\n- Space ratio between tags: " << m_tag_space << " (i.e. spacing of: " << m_tag_size * m_tag_space << " m)\n";
+    std::cout << "\n- Space ratio between tags: " << m_tag_space << " (i.e. spacing of: " << m_tag_size * m_tag_space << " m)";
+    if (m_adaptive_subpix_window)
+      std::cout << "\n- Corner refinement window: adaptive (ratio: " << m_subpix_window_ratio << ")\n";
+    else
+      std::cout << "\n- Corner refinement window: fixed\n";
     std::cout << "\n====================================\n";
   }
 
+  // Default ratio between the half-size of the adaptive window and the distance to the closest detail of the grid.
+  // Above 0.7, the window includes other details of the grid and the corners get shifted.
+  static constexpr double kDefaultSubpixWindowRatio = 0.6;
+
 private:
+  // Half-size (in pixels) of the corner refinement window
+  static constexpr int kMinHalfWindow = 2;
+  static constexpr int kMaxHalfWindow = 5;
+
+  // Width of the black border of the tags, relative to the tag size (2 bits out of 10)
+  static constexpr double kTagBorder = 0.2;
+
+  // Largest window around the corner that stays away from the code of the tag and from the next corners
+  int
+  computeHalfWindow(const std::vector<cv::Point2f>& _v_tag_corners, const size_t _id) const
+  {
+    const cv::Point2d edge1 = _v_tag_corners[(_id+1ul) % 4ul] - _v_tag_corners[_id];
+    const cv::Point2d edge2 = _v_tag_corners[(_id+3ul) % 4ul] - _v_tag_corners[_id];
+
+    // Width of the tag at this corner. It is smaller than its edges if the tag is skewed
+    const double max_edge = std::max(cv::norm(edge1), cv::norm(edge2));
+    const double tag_width = max_edge > 0. ? std::abs(edge1.cross(edge2)) / max_edge : 0.;
+
+    const double detail_dist = std::min(kTagBorder, m_tag_space) * tag_width;
+    const int half_window = static_cast<int>(std::lround(m_subpix_window_ratio * detail_dist));
+
+    return std::max(kMinHalfWindow, std::min(kMaxHalfWindow, half_window));
+  }
+
   void 
   setupCalibTarget()
   {
@@ -181,6 +232,9 @@ private:
 
   const double m_tag_size = 0.; // Size of a tag
   const double m_tag_space = 0.; // Ratio of space between two tags (tag_space = tag_size / space_size)
+
+  const bool m_adaptive_subpix_window = true;
+  const double m_subpix_window_ratio = kDefaultSubpixWindowRatio;
 
   std::vector<Eigen::Vector3d> m_vtgt_coords;
 };

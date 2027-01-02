@@ -40,6 +40,8 @@ We provide different config files as examples:
 - calib_chessboard_stereo_config.yaml
 - ...
 
+With an AprilGrid, the corner refinement window is adapted to the size of each tag in the images. Its size can be tuned with `subpix_window_ratio` (default: 0.6) in the config file. Set `adaptive_subpix_window: 0` to use a fixed 11x11 px window instead, which shifts the corners of the tags that are smaller than about 40 px.
+
 For multi-camera setups, we exepect as input one folder per camera with the same image names for images taken simultaneously. 
 For instance, for a stereo setup you must provide:
 
@@ -87,6 +89,8 @@ $ cd build
 $ cmake ..
 $ make -j$(nproc)
 ```
+
+To check the build, run `ctest --output-on-failure` from the build folder. It calibrates synthetic images with a known ground truth.
 
 ---
 

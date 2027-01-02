@@ -38,6 +38,7 @@ public:
     const size_t kNumIterations = 100;
     const double kMaxStepNorm   = 1e-10;
     const double kRelStepSize   = 1e-6;
+    const double kMinStepSize   = 1e-8;
 
     // Solve for x_u in xd = distortCamPoint(xu) using Newton's method
     // with numerically estimated Jacobian.
@@ -48,22 +49,22 @@ public:
 
     for (size_t i = 0; i < kNumIterations; ++i)
     {
-      const double step0 = std::max(std::numeric_limits<double>::epsilon(), std::abs(kRelStepSize * x[0]));
-      const double step1 = std::max(std::numeric_limits<double>::epsilon(), std::abs(kRelStepSize * x[1]));
+      const double step0 = std::max(kMinStepSize, std::abs(kRelStepSize * x[0]));
+      const double step1 = std::max(kMinStepSize, std::abs(kRelStepSize * x[1]));
 
       const Eigen::Vector2d xd   = distortCamPoint(x[0], x[1]);
-      const Eigen::Vector2d dx0b = distortCamPoint(x[0] - step0, x[1]) - x;
-      const Eigen::Vector2d dx0f = distortCamPoint(x[0] + step0, x[1]) - x;
-      const Eigen::Vector2d dx1b = distortCamPoint(x[0], x[1] - step1) - x;
-      const Eigen::Vector2d dx1f = distortCamPoint(x[0], x[1] + step1) - x;
+      const Eigen::Vector2d dx0b = distortCamPoint(x[0] - step0, x[1]);
+      const Eigen::Vector2d dx0f = distortCamPoint(x[0] + step0, x[1]);
+      const Eigen::Vector2d dx1b = distortCamPoint(x[0], x[1] - step1);
+      const Eigen::Vector2d dx1f = distortCamPoint(x[0], x[1] + step1);
 
       const double step0_inv = 1. / (2. * step0);
       const double step1_inv = 1. / (2. * step1);
 
-      J(0, 0) = 1. + (dx0f[0] - dx0b[0]) * step0_inv;
+      J(0, 0) = (dx0f[0] - dx0b[0]) * step0_inv;
       J(0, 1) = (dx1f[0] - dx1b[0]) * step1_inv;
       J(1, 0) = (dx0f[1] - dx0b[1]) * step0_inv;
-      J(1, 1) = 1. + (dx1f[1] - dx1b[1]) * step1_inv;
+      J(1, 1) = (dx1f[1] - dx1b[1]) * step1_inv;
 
       const Eigen::Vector2d step_x = J.partialPivLu().solve(xd - x_ini);
       x -= step_x;
@@ -99,7 +100,7 @@ public:
   {
     for (int i = 0; i < m_nb_params; ++i)
     {
-      m_vdist_params_std.push_back(std::sqrt(_cov_dist[m_nb_params * i + i]));
+      m_vdist_params_std[i] = std::sqrt(_cov_dist[m_nb_params * i + i]);
     }
   }
 

@@ -51,7 +51,8 @@ public:
 
     const double D = theta*(1. + theta2*(m_k1 + theta2*m_k2 + theta4*m_k3 + theta6*m_k4));
 
-    const double D_r = D / r;
+    // D / r tends to 1 at the image center
+    const double D_r = r2 < 1e-16 ? 1. : D / r;
 
     return Eigen::Vector2d(_x*D_r, _y*D_r);
   }
@@ -139,7 +140,9 @@ private:
       const T y = T(campt[1]) * invz;
 
       const T r2 = x*x + y*y;
-      const T r = ceres::sqrt(r2);
+      // sqrt() is not differentiable in 0, and D / r tends to 1 at the image center
+      const bool is_center = r2 < T(1e-16);
+      const T r = is_center ? T(0.) : ceres::sqrt(r2);
 
       const T theta = ceres::atan(r);
       const T theta2 = theta*theta;
@@ -148,7 +151,7 @@ private:
 
       const T D = theta*(T(1.) + theta2*(k1 + theta2*k2 + theta4*k3 + theta6*k4));
 
-      const T D_r = D / r;
+      const T D_r = is_center ? T(1.) : D / r;
 
       const T xd = D_r * x;
       const T yd = D_r * y;
@@ -203,7 +206,9 @@ private:
       const T y = T(campt[1]) * invz;
 
       const T r2 = x*x + y*y;
-      const T r = ceres::sqrt(r2);
+      // sqrt() is not differentiable in 0, and D / r tends to 1 at the image center
+      const bool is_center = r2 < T(1e-16);
+      const T r = is_center ? T(0.) : ceres::sqrt(r2);
 
       const T theta = ceres::atan(r);
       const T theta2 = theta*theta;
@@ -212,7 +217,7 @@ private:
 
       const T D = theta*(T(1.) + theta2*(k1 + theta2*k2 + theta4*k3 + theta6*k4));
 
-      const T D_r = D / r;
+      const T D_r = is_center ? T(1.) : D / r;
 
       const T xd = D_r * x;
       const T yd = D_r * y;
