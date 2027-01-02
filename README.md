@@ -75,13 +75,11 @@ The exit code of the program is 0 if everything was estimated, 2 if the results 
 
 ### Images from ROS bags
 
-Two scripts extract the images of ROS bags into one folder per camera, named so that EZCalib matches the images taken simultaneously: [extract_ros1_bag.py](scripts/extract_ros1_bag.py) for ROS1 (`.bag`) and [extract_ros2_bag.py](scripts/extract_ros2_bag.py) for ROS2 (sqlite3 or mcap). ROS does not need to be installed, only Python 3.10 or higher:
+Two scripts extract the images of ROS bags into one folder per camera, named so that EZCalib matches the images taken simultaneously: [extract_ros1_bag.py](scripts/extract_ros1_bag.py) for ROS1 (`.bag`) and [extract_ros2_bag.py](scripts/extract_ros2_bag.py) for ROS2 (sqlite3 or mcap). ROS does not need to be installed, only [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs the Python dependencies of the scripts at the first run:
 
 ``` bash
-$ python3 -m venv ~/ezcalib_venv && source ~/ezcalib_venv/bin/activate
-$ pip install -r scripts/requirements.txt
-$ python scripts/extract_ros1_bag.py recording.bag  # lists the image topics
-$ python scripts/extract_ros1_bag.py recording.bag --topics /left/image_raw /right/image_raw --output images --rate 2
+$ uv run scripts/extract_ros1_bag.py recording.bag  # lists the image topics
+$ uv run scripts/extract_ros1_bag.py recording.bag --topics /left/image_raw /right/image_raw --output images --rate 2
 ```
 
 Both scripts have the same options. The images of the first topic are written in `images/cam0`, the ones of the second topic in `images/cam1`, and so on. The lines to copy into the config file are printed at the end.

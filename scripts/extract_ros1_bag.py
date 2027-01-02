@@ -1,4 +1,12 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#   "numpy",
+#   "opencv-python-headless",
+#   "rosbags>=0.11,<0.12",
+# ]
+# ///
 """Extract the images of ROS1 bags (.bag) into one folder per camera, as expected by EZCalib."""
 
 import struct
