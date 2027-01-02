@@ -11,8 +11,10 @@ class EZCalibrator
 public:
   EZCalibrator(const std::string& _config_file_path);
 
-  // Detect the target in all the images of the camera and calibrate it
-  void runCalibration(Camera* _pcamera);
+  // Detect the target in all the images of the camera and calibrate it.
+  // With _skip_images, some images are skipped after the ones without target. Do not use it with several
+  // cameras: the skipped images are not the same for each camera, which loses image pairs.
+  void runCalibration(Camera* _pcamera, const bool _skip_images = true);
 
   // Add a view from already detected corners, given in the order of the target coordinates.
   // The camera must have its initial calibration set (see Camera::setupInitialCalibration()).
@@ -21,6 +23,8 @@ public:
   // Calibrate the camera from its current views
   void calibrateViews(Camera* _pcamera);
 
+  // Register the cameras with respect to cam0. The ones that can not be registered only get a warning,
+  // see Camera::m_is_registered.
   void runMultiCameraCalib(std::vector<Camera>& _v_cameras);
 
   const std::vector<Eigen::Vector3d>& getTargetCoords() const { return m_pcalib_detector->getTargetCoords(); }
@@ -44,6 +48,9 @@ private:
                              const std::vector<double>& _focal_param,
                              const std::vector<double>& _pp_param,
                              const std::vector<double>& _dist_param);
+
+  // Compute the errors of the image pairs used to register the camera, and warn if they are inconsistent
+  void checkRegistration(Camera& _camera, const size_t _cam_id, const std::vector<std::pair<const CalibFrame*, const CalibFrame*>>& _v_pairs) const;
 
   void setupCalibrationProblem(const std::string& _config_file_path);
 

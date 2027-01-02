@@ -225,6 +225,7 @@ MainWindow::makeResultsPanel()
   auto* list_layout = new QVBoxLayout(list_panel);
   list_layout->setContentsMargins(0, 9, 0, 9);
   m_cam_list = new QComboBox;
+  m_cam_list->setObjectName("cameras");
   m_cam_list->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
   m_view_list = new QTableWidget(0, kNbCols);
   m_view_list->setHorizontalHeaderLabels({"Image", "Status", "Med.", "RMSE", "> 1 px"});
@@ -537,7 +538,7 @@ MainWindow::onFinished(bool _success, const QString& _error)
       setReport(readCalibReport(reportPath().toStdString()));
       m_report_from_run = true;
       updateViewList();
-      message = "Done! Written to " + calibPath();
+      message = (m_report.v_warnings.empty() ? "Done! Written to " : "Done, but with warnings: see the parameters. Written to ") + calibPath();
     }
     catch (const std::exception& e)
     {
@@ -634,16 +635,23 @@ MainWindow::selectView(const QString& _img)
 void
 MainWindow::updateCameraList()
 {
-  QStringList folders;
+  QStringList      folders;
+  std::vector<int> v_ids;
   if (!m_report.v_cameras.empty())
   {
     for (const auto& cam : m_report.v_cameras)
+    {
       folders << QString::fromStdString(cam.input_images_path);
+      v_ids.push_back(cam.id);
+    }
   }
   else
   {
     for (const auto& cam : m_config_panel->config().v_cameras)
+    {
+      v_ids.push_back(static_cast<int>(v_ids.size()));
       folders << cam.images_folder;
+    }
   }
 
   {
@@ -653,7 +661,7 @@ MainWindow::updateCameraList()
     for (int i = 0; i < folders.size(); ++i)
     {
       m_cam_list->addItem(QString("Camera %1: %2")
-                              .arg(i)
+                              .arg(v_ids[i])
                               .arg(folders[i].isEmpty() ? QString("no image folder")
                                                         : QFileInfo(QDir(folders[i]).absolutePath()).fileName()));
       m_cam_list->setItemData(i, folders[i], Qt::ToolTipRole);
@@ -711,7 +719,7 @@ MainWindow::updateViewList()
       }
       else if (cam != nullptr)
       {
-        status = m_report_from_run ? m_runner.missingViewReason(currentCamera(), images[row]) : "Not used";
+        status = m_report_from_run ? m_runner.missingViewReason(cam->id, images[row]) : "Not used";
         if (status == "Skipped")
           tip = "EZCalib skips some images after the ones where the target is not found, for speed-up.";
       }
@@ -895,8 +903,18 @@ MainWindow::updateSummary()
   };
   const QString kTable = "<table cellpadding='4'>";
 
+  if (!m_report.v_warnings.empty())
+  {
+    html += "<h3>Warnings</h3><ul>";
+    for (const auto& warning : m_report.v_warnings)
+    {
+      html += "<li><b>" + QString::fromStdString(warning).toHtmlEscaped() + "</b></li>";
+    }
+    html += "</ul>";
+  }
+
   html += QString("<h3>Camera %1</h3><p>%2<br/>Image size: %3 x %4<br/>Distortion model: %5</p>")
-              .arg(currentCamera())
+              .arg(cam.id)
               .arg(QString::fromStdString(cam.input_images_path).toHtmlEscaped())
               .arg(cam.img_size.width)
               .arg(cam.img_size.height)
@@ -956,11 +974,11 @@ MainWindow::updateSummary()
                .arg(std::sqrt(sum_sq / v_err.size()), 0, 'f', 3);
   }
 
-  if (currentCamera() > 0)
+  if (cam.id > 0 && !cam.v_T_cam0_2_cam.empty())
   {
     const auto&  v_T   = cam.v_T_cam0_2_cam;
     const double angle = std::acos(std::min(1., std::max(-1., (v_T[0] + v_T[5] + v_T[10] - 1.) / 2.))) * 180. / M_PI;
-    html += QString("<h4>Transformation from camera 0 to camera %1</h4>").arg(currentCamera()) + kTable;
+    html += QString("<h4>Transformation from camera 0 to camera %1</h4>").arg(cam.id) + kTable;
     for (int r = 0; r < 3; ++r)
     {
       html += "<tr>";
@@ -973,6 +991,29 @@ MainWindow::updateSummary()
     html += QString("</table><p>Distance between the cameras: %1 m<br/>Rotation: %2 degrees</p>")
                 .arg(std::sqrt(v_T[3] * v_T[3] + v_T[7] * v_T[7] + v_T[11] * v_T[11]), 0, 'f', 5)
                 .arg(angle, 0, 'f', 3);
+
+    if (!cam.v_pairs.empty())
+    {
+      html += QString("<p>Estimated from %1 image pair(s). Errors when the target is placed from the image of camera 0: "
+                      "median %2 px, RMS %3 px</p>")
+                  .arg(cam.v_pairs.size())
+                  .arg(cam.pairs_med_err, 0, 'f', 3)
+                  .arg(cam.pairs_rmse_err, 0, 'f', 3);
+
+      QString bad_pairs;
+      for (const auto& pair : cam.v_pairs)
+      {
+        if (pair.med_err > CalibFrame::kMaxMedErr)
+          bad_pairs += QString("<tr><td>%1</td><td align='right'>%2</td></tr>")
+                           .arg(QString::fromStdString(pair.img_name).toHtmlEscaped())
+                           .arg(pair.med_err, 0, 'f', 3);
+      }
+      if (!bad_pairs.isEmpty())
+      {
+        html += "<h4>Image pairs that do not match this transformation</h4>" + kTable
+                + "<tr><th align='left'>Image</th><th align='right'>Median error (px)</th></tr>" + bad_pairs + "</table>";
+      }
+    }
   }
   m_summary->setHtml(html);
 }

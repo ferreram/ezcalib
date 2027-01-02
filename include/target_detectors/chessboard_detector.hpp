@@ -67,6 +67,13 @@ public:
     std::cout << "\n====================================\n";
   }
 
+  // The opposite corners of the board have the same color
+  bool
+  isSymmetric() const
+  {
+    return (m_nb_rows + m_nb_cols) % 2 == 0;
+  }
+
 private:
   void 
   setupCalibTarget()

@@ -18,7 +18,8 @@ Currently implemented distortion models:
 Multi-camera calibration (stereo and N-cameras):
 
 * All cameras are registered with respect to cam0
-* At this point, only stereo has been evaluated yet and multi-cameras calibration requires that all cameras have an overlapping view with cam0
+* Each camera must see the target at the same time as cam0 in several images
+* A camera that can not be calibrated, or registered with respect to cam0, is left out with a warning: the results of the other ones are still written
 
 ---
 
@@ -64,6 +65,12 @@ For instance, for a stereo setup you must provide:
   - imageXXX.png
 
 Where each pair of imageXXX.png from the different folders will be considered as a stereo pair (i.e. images taken simultaneously).
+
+The log, the output file and the GUI give the error of these image pairs, when the target is placed in each camera from the image of cam0. Unlike the errors of each camera, it is high if the images are not synchronized. Check that it is well below 1 px, and read the warnings at the end of the log.
+
+With a chessboard, use an even number of squares in one direction and an odd one in the other (e.g. 7 x 12). Otherwise, it looks the same upside down and its orientation can differ between the cameras.
+
+The exit code of the program is 0 if everything was estimated, 2 if the results were written but without some of the cameras or transformations, and another value if nothing was written.
 
 ### GUI
 

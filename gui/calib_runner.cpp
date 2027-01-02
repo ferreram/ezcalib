@@ -3,6 +3,9 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <algorithm>
+
+#include "calib_report.hpp"
 
 CalibRunner::CalibRunner(QObject* _parent)
     : QObject(_parent)
@@ -34,7 +37,7 @@ CalibRunner::CalibRunner(QObject* _parent)
               emit finished(false, "Calibration cancelled.");
             else if (_status == QProcess::CrashExit)
               emit finished(false, "The calibration crashed: see the log.");
-            else if (_code != 0)
+            else if (_code != 0 && _code != kIncompleteExitCode)
               emit finished(false, m_last_error.isEmpty() ? "The calibration failed: see the log." : m_last_error);
             else
               emit finished(true, {});
@@ -69,10 +72,9 @@ CalibRunner::start(const QStringList& _args, const std::vector<QStringList>& _v_
   m_pending.clear();
   m_last_error.clear();
   m_img.clear();
-  m_cancelled        = false;
-  m_cam              = 0;
-  m_cam_is_optimized = false;
-  m_v_images         = _v_images;
+  m_cancelled = false;
+  m_cam       = 0;
+  m_v_images  = _v_images;
   m_v_detected.assign(_v_images.size(), {});
 
   m_process.start(executablePath(), _args);
@@ -129,6 +131,7 @@ CalibRunner::readOutput()
 void
 CalibRunner::parseLine(const QString& _line)
 {
+  static const QString kCamera   = "Calibrating camera #";
   static const QString kAddImage = "Adding image : ";
 
   const int nb_cams = static_cast<int>(m_v_images.size());
@@ -140,14 +143,12 @@ CalibRunner::parseLine(const QString& _line)
     nb_images += static_cast<int>(m_v_images[i].size());
   }
 
-  if (_line.startsWith(kAddImage))
+  if (_line.startsWith(kCamera))
   {
-    if (m_cam_is_optimized && m_cam + 1 < nb_cams)
-    {
-      nb_previous += static_cast<int>(m_v_images[m_cam].size());
-      ++m_cam;
-      m_cam_is_optimized = false;
-    }
+    m_cam = std::max(0, std::min(_line.mid(kCamera.size()).toInt(), nb_cams - 1));
+  }
+  else if (_line.startsWith(kAddImage))
+  {
     m_img = QFileInfo(_line.mid(kAddImage.size())).fileName();
     m_v_detected[m_cam].insert(m_img, true);
 
@@ -160,7 +161,6 @@ CalibRunner::parseLine(const QString& _line)
   }
   else if (_line.contains("Ceres based Calibration Optimization"))
   {
-    m_cam_is_optimized = true;
     emit progress(nb_previous + static_cast<int>(m_v_images[m_cam].size()),
                   nb_images,
                   QString("Camera %1: optimizing the calibration").arg(m_cam));

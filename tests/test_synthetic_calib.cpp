@@ -246,10 +246,15 @@ testStereo(const fs::path& _dir, const std::string& _config)
   checkNear(err.translation().norm() * 1000., 0., 1., "stereo translation error (mm)");
   checkNear(err.so3().log().norm() * 180. / M_PI, 0., 0.1, "stereo rotation error (deg)");
 
-  // Without any common image name, there is no pair to calibrate from
-  for (auto& frame : v_cams[1].m_v_calib_frames)
-    frame.m_img_name += "_other";
-  checkThrows([&] { calibrator.runMultiCameraCalib(v_cams); }, "cameras without common images are rejected");
+  // With several cameras, no image is skipped
+  Camera all_images_cam((_dir / "cam0").string(), true, "radtan4", 70.);
+  for (const int i : {0, 1, 3, 4, 5, 6, 7})
+    cv::imwrite((_dir / "cam0" / imgName(i)).string(), cv::Mat(cam0.size, CV_8U, cv::Scalar(130)));
+  const auto nb_views = v_cams[0].m_v_calib_frames.size();
+  calibrator.runCalibration(&all_images_cam, false);
+  const auto& v_frames = all_images_cam.m_v_calib_frames;
+  check(v_frames.size() == nb_views - 7 && v_frames[0].m_img_name == imgName(2) && v_frames[1].m_img_name == imgName(8),
+        "the images that follow the ones without target are used");
 }
 
 static void
@@ -326,6 +331,97 @@ calibrateAndCheckLog(EZCalibrator& _calibrator, Camera& _cam, const std::vector<
   std::cout << log.str();
   for (const auto& expected_log : _v_expected_logs)
     check(log.str().find(expected_log) != std::string::npos, _name + ": log contains \"" + expected_log + "\"");
+}
+
+// Three cameras: checks their errors and the warnings when something is wrong
+static void
+testMultiCamera(const fs::path& _dir, const std::string& _config)
+{
+  const TrueCam cam0{{800, 500}, 440., 408., 244., {-0.28, 0.07, 0.0005, -0.0003}, false};
+  const TrueCam cam1{{1000, 640}, 550., 494., 325., {-0.27, 0.065, -0.0004, 0.0002}, false};
+
+  const std::vector<TrueCam>      v_refs = {cam0, cam1, cam0};
+  const std::vector<Sophus::SE3d> v_T_cam0_2_cam
+      = {Sophus::SE3d(),
+         Sophus::SE3d(Sophus::SO3d::exp(Eigen::Vector3d(-0.017, 0.052, 0.009)), Eigen::Vector3d(-0.12, 0.002, 0.004)),
+         // Upside down
+         Sophus::SE3d(Sophus::SO3d::rotZ(M_PI) * Sophus::SO3d::exp(Eigen::Vector3d(0.01, -0.06, 0.02)), Eigen::Vector3d(-0.1, 0.01, 0.))};
+
+  EZCalibrator        calibrator(_config);
+  const auto          v_poses = makePoses(15, 0.5, 0.9, 0.2);
+  std::vector<Camera> v_cams;
+  for (size_t i = 0; i < v_refs.size(); ++i)
+  {
+    std::vector<Sophus::SE3d> v_cam_poses;
+    for (const auto& T : v_poses)
+      v_cam_poses.push_back(v_T_cam0_2_cam[i] * T);
+    v_cams.push_back(makeCamera(_dir, v_refs[i], calibrator, makeCorners(v_refs[i], v_cam_poses)));
+    calibrator.calibrateViews(&v_cams.back());
+  }
+
+  const auto run = [&] {
+    for (auto& cam : v_cams)
+      cam.m_v_warnings.clear();
+    calibrator.runMultiCameraCalib(v_cams);
+  };
+  const auto check_good = [&](const size_t _i, const std::string& _name) {
+    const Camera&      cam = v_cams[_i];
+    const Sophus::SE3d err = cam.m_T_cam0_2_cam * v_T_cam0_2_cam[_i].inverse();
+    const std::string  name = _name + ": cam" + std::to_string(_i);
+    check(cam.m_is_registered && cam.m_v_warnings.empty(), name + " is registered without warning");
+    checkNear(err.translation().norm() * 1000., 0., 1., name + " translation error (mm)");
+    checkNear(err.so3().log().norm() * 180. / M_PI, 0., 0.1, name + " rotation error (deg)");
+    check(cam.m_v_pair_errors.size() == 15 && cam.m_pairs_med_err > 0. && cam.m_pairs_med_err < 0.15 && cam.m_pairs_rmse_err < 0.2,
+          name + " median error of the pairs (px): " + std::to_string(cam.m_pairs_med_err));
+  };
+  const auto check_warning = [&](const size_t _i, const std::string& _text, const std::string& _name) {
+    const auto& v_warnings = v_cams[_i].m_v_warnings;
+    check(v_warnings.size() == 1 && v_warnings[0].find(_text) != std::string::npos,
+          _name + ": cam" + std::to_string(_i) + " has the warning \"" + _text + "\"");
+  };
+  const auto rename = [&](const std::function<std::string(int)>& _name) {
+    for (size_t i = 0; i < v_poses.size(); ++i)
+      v_cams[2].m_v_calib_frames[i].m_img_name = _name(static_cast<int>(i));
+  };
+
+  run();
+  check_good(1, "3 cameras");
+  check_good(2, "3 cameras");
+
+  rename([](const int _i) { return imgName(_i + 1); });
+  run();
+  check_good(1, "images not synchronized");
+  check_warning(2, "is most likely wrong", "images not synchronized");
+
+  rename([](const int _i) { return imgName(_i == 4 ? 5 : _i == 5 ? 4 : _i); });
+  run();
+  check_good(1, "two images swapped");
+  check_warning(2, "2 out of 15 image pairs of cam0 and cam2 do not match the other ones: im005.png im004.png.", "two images swapped");
+
+  rename([](const int _i) { return _i == 7 ? imgName(_i) : "other_" + imgName(_i); });
+  run();
+  check_good(1, "single pair");
+  check_warning(2, "Only 1 image pair(s)", "single pair");
+
+  rename([](const int _i) { return "other_" + imgName(_i); });
+  run();
+  check_good(1, "no common image");
+  check(!v_cams[2].m_is_registered, "no common image: cam2 is not registered");
+  check_warning(2, "No usable image pair", "no common image");
+
+  rename(imgName);
+  v_cams[1].m_is_calibrated = false;
+  run();
+  check(!v_cams[1].m_is_registered, "cam1 not calibrated: it is not registered");
+  check_good(2, "cam1 not calibrated");
+
+  v_cams[0].m_is_calibrated = false;
+  run();
+  check(!v_cams[1].m_is_registered && !v_cams[2].m_is_registered, "cam0 not calibrated: no camera is registered");
+  check_warning(0, "cam0 is not calibrated", "cam0 not calibrated");
+
+  check(!ChessboardCalibDetector(7, 12, 0.05, false).isSymmetric() && ChessboardCalibDetector(7, 11, 0.05, false).isSymmetric(),
+        "the chessboards that look the same upside down are detected");
 }
 
 // Each outlier is {view, corner}
@@ -579,6 +675,7 @@ main()
     testWrongPriorFov(dir, config);
     testSmallTags(dir);
     testStereo(dir, config);
+    testMultiCamera(dir, config);
     testFisheye(dir, config);
   }
   catch (const std::exception& e)

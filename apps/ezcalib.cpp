@@ -1,4 +1,5 @@
 #include <Eigen/Core>
+#include <algorithm>
 #include <experimental/filesystem>
 #include <fstream>
 #include <opencv2/core/eigen.hpp>
@@ -107,6 +108,15 @@ writeCamerasCalib(const std::vector<Camera>& _v_cameras, const std::string& _out
 
     cam_calib_file << "\n#Camera #" + std::to_string(i) + "\n";
 
+    for (const auto& warning : cam.m_v_warnings)
+    {
+      cam_calib_file << "#WARNING! " << warning << "\n";
+    }
+    if (!cam.m_is_calibrated)
+    {
+      continue;
+    }
+
     cam_calib_file << "cam" + std::to_string(i) << ":\n";
 
     cam_calib_file << "  input_images_folder: " << cam.m_input_images_path << "\n";
@@ -156,11 +166,12 @@ writeCamerasCalib(const std::vector<Camera>& _v_cameras, const std::string& _out
         cam_calib_file << vdist_coefs_std[j] << "]\n";
     }
 
-    if (i > 0)
+    if (i > 0 && cam.m_is_registered)
     {
       const Eigen::Matrix<double, 3, 4> T_cam0_2_cam = cam.m_T_cam0_2_cam.matrix3x4();
 
       cam_calib_file << "  #Transformation from cam0 frame to cam #" + std::to_string(i) + " frame.\n";
+      cam_calib_file << "  #Median error of its " << cam.m_v_pair_errors.size() << " image pairs: " << cam.m_pairs_med_err << " px.\n";
       cam_calib_file << "  T_cam0_2_cam: [";
       for (int r = 0; r < 3; ++r)
       {
@@ -224,9 +235,30 @@ runApp(int argc, char* argv[])
   std::vector<Camera> v_cameras;
   setupCameras(calib_config_path, v_cameras);
 
-  for (auto& camera : v_cameras)
+  for (size_t i = 0; i < v_cameras.size(); ++i)
   {
-    ezmono_calibrator.runCalibration(&camera);
+    std::cout << "\nCalibrating camera #" << i << "\n";
+
+    if (v_cameras.size() == 1)
+    {
+      ezmono_calibrator.runCalibration(&v_cameras[i]);
+      continue;
+    }
+
+    // A camera that fails must not prevent from getting the results of the other ones
+    try
+    {
+      ezmono_calibrator.runCalibration(&v_cameras[i], false);
+    }
+    catch (const std::exception& e)
+    {
+      v_cameras[i].addWarning(std::string("Not calibrated! ") + e.what());
+    }
+  }
+
+  if (std::none_of(v_cameras.begin(), v_cameras.end(), [](const Camera& _cam) { return _cam.m_is_calibrated; }))
+  {
+    throw std::runtime_error("None of the cameras could be calibrated");
   }
 
   if (v_cameras.size() > 1)
@@ -244,8 +276,20 @@ runApp(int argc, char* argv[])
     writeCalibReport(makeCalibReport(v_cameras, ezmono_calibrator.getTargetCoords()), report_path);
   }
 
-  return 0;
+  // Repeated here, as they can be far above in the log
+  bool is_complete = true;
+  for (size_t i = 0; i < v_cameras.size(); ++i)
+  {
+    for (const auto& warning : v_cameras[i].m_v_warnings)
+    {
+      std::cout << "WARNING! Camera #" << i << ": " << warning << "\n";
+    }
+    is_complete &= v_cameras[i].m_is_calibrated && (v_cameras.size() == 1 || v_cameras[i].m_is_registered);
+  }
+
+  return is_complete ? 0 : kIncompleteExitCode;
 }
+
 int
 main(int argc, char* argv[])
 {

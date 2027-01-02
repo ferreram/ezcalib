@@ -46,6 +46,13 @@ struct CalibFrame
   int nb_outliers = 0;
 };
 
+// Error (in pixels) in the images of a camera, when the target is placed from the image of cam0 taken simultaneously
+struct PairError
+{
+  std::string img_name;
+  double med_err = -1.;
+};
+
 class Camera
 {
 public:
@@ -65,7 +72,10 @@ public:
   void displayIntrinsicParameters() const;
   void displayDistortionParameters() const;
   void displayCameraInfo() const;
-  
+
+  // Display a warning about the results of this camera, and keep it to save it with them
+  void addWarning(const std::string& _warning);
+
   int m_id = -1;
 
   std::string m_input_images_path;
@@ -75,7 +85,20 @@ public:
 
   std::vector<CalibFrame> m_v_calib_frames;
 
+  // False until the calibration succeeds
+  bool m_is_calibrated = false;
+
+  // The transformation is only valid if the camera could be registered with respect to cam0
+  bool m_is_registered = false;
   Sophus::SE3d m_T_cam0_2_cam;
+
+  // Errors of the image pairs used to register the camera. Unlike the errors of the views, they
+  // depend on the transformation between the cameras.
+  std::vector<PairError> m_v_pair_errors;
+  double m_pairs_med_err = -1.;
+  double m_pairs_rmse_err = -1.;
+
+  std::vector<std::string> m_v_warnings;
 
   bool m_use_mono_focal = true;
   std::string m_dist_model = "";
