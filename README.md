@@ -115,6 +115,31 @@ $ make -j$(nproc)
 
 To check the build, run `ctest --output-on-failure` from the build folder. It calibrates synthetic images with a known ground truth.
 
+### Docker
+
+The [Dockerfile](Dockerfile) builds an image with the command line program, the GUI and all their dependencies:
+
+``` bash
+$ docker build -t ezcalib .
+```
+
+Then, from the folder that contains your images and your config file:
+
+``` bash
+$ docker run --rm --init --user $(id -u):$(id -g) -v "$PWD:$PWD" -w "$PWD" ezcalib config_file_path.yaml out_calib_file_path.yaml
+```
+
+Only the current folder is visible from the container, under the same path: the absolute paths of the config file stay valid as long as they are inside this folder. If the images are elsewhere, add their folder with `-v /path/to/images:/path/to/images:ro`.
+
+To run the GUI, on Linux with an X server:
+
+``` bash
+$ docker run --rm --init --user $(id -u):$(id -g) -v "$PWD:$PWD" -w "$PWD" \
+    -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix --entrypoint ezcalib_gui ezcalib
+```
+
+If the connection to the display is refused, run `xhost +local:` first. The display options are also required by the command line program with `debug: 1`, which shows the detections in a window.
+
 ---
 
 ## To come

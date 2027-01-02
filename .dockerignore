@@ -1,0 +1,11 @@
+.git
+.github
+.vscode
+doc
+Dockerfile
+.dockerignore
+**/*build*/
+**/*install/
+thirdparty/ceres*
+thirdparty/Sophus*
+thirdparty/PoseLib*
