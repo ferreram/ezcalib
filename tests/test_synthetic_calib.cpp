@@ -284,7 +284,10 @@ makeCorners(const TrueCam& _cam, const std::vector<Sophus::SE3d>& _v_poses)
         const Eigen::Vector3d pt = T * Eigen::Vector3d(c * kSquare, r * kSquare, 0.);
         v_pts.emplace_back(pt[0], pt[1], pt[2]);
       }
-    cv::projectPoints(v_pts, zero, zero, K, _cam.dist, v_px);
+    if (_cam.fisheye)
+      cv::fisheye::projectPoints(v_pts, v_px, zero, zero, K, _cam.dist);
+    else
+      cv::projectPoints(v_pts, zero, zero, K, _cam.dist, v_px);
 
     v_corners.emplace_back();
     for (const auto& px : v_px)
@@ -294,9 +297,10 @@ makeCorners(const TrueCam& _cam, const std::vector<Sophus::SE3d>& _v_poses)
 }
 
 static Camera
-makeCamera(const fs::path& _dir, const TrueCam& _ref, EZCalibrator& _calibrator, const std::vector<std::vector<cv::Point2f>>& _v_corners)
+makeCamera(const fs::path& _dir, const TrueCam& _ref, EZCalibrator& _calibrator, const std::vector<std::vector<cv::Point2f>>& _v_corners,
+           const double _prior_fov = 70.)
 {
-  Camera cam(_dir.string(), true, "radtan4", 70.);
+  Camera cam(_dir.string(), true, _ref.fisheye ? "kannalabrandt" : "radtan4", _prior_fov);
   cam.setupInitialCalibration(_ref.size);
   for (size_t i = 0; i < _v_corners.size(); ++i)
     check(_calibrator.addView(cam, _v_corners[i], imgName(i)), "initial pose found for " + imgName(i));
@@ -392,7 +396,7 @@ testPoseRecovery(const fs::path& _dir, const std::string& _config)
 
   for (const auto& frame : cam.m_v_calib_frames)
   {
-    // The initial poses ignore the distortion, so they are only expected to be roughly right
+    // The initial poses use an approximate camera model, so they are only expected to be roughly right
     const double err = initialPoseError(frame, ref);
     check(err < 15., "pose recovery: initial pose of " + frame.m_img_name + " is off by " + std::to_string(err) + " deg");
   }
@@ -414,6 +418,29 @@ testPoseRecovery(const fs::path& _dir, const std::string& _config)
       check(frame.rmse_err < 0.2, "pose recovery: " + frame.m_img_name + " is well fitted (RMSE " + std::to_string(frame.rmse_err) + " px)");
   }
   checkCamera(cam, ref, 0.4, "pose recovery");
+}
+
+// The initial focal is estimated from the views: prior_fov can be very wrong, and no view must be lost with a fisheye
+static void
+testWrongPriorFov(const fs::path& _dir, const std::string& _config)
+{
+  const TrueCam radtan{{800, 500}, 440., 408., 244., {-0.28, 0.07, 0.0005, -0.0003}, false};
+  const TrueCam fisheye{{800, 800}, 270., 404., 395., {-0.02, 0.004, -0.002, 0.0003}, true};
+
+  for (const auto& ref : {radtan, fisheye})
+  {
+    const auto   v_corners = makeCorners(ref, ref.fisheye ? makePoses(15, 0.25, 0.45, 0.5) : makePoses(15, 0.5, 0.9, 0.25));
+    EZCalibrator calibrator(_config);
+
+    for (const double prior_fov : {40., 110., 150.})
+    {
+      const std::string name = std::string(ref.fisheye ? "fisheye" : "radtan4") + " with prior_fov " + std::to_string(static_cast<int>(prior_fov));
+
+      Camera cam = makeCamera(_dir, ref, calibrator, v_corners, prior_fov);
+      calibrateAndCheckLog(calibrator, cam, {"estimated from 15 out of 15 views", "15 out of 15 views\n"}, name);
+      checkCamera(cam, ref, 0.4, name);
+    }
+  }
 }
 
 // AprilGrid seen by the tests: 4 x 5 tags of 6 cm
@@ -549,6 +576,7 @@ main()
     testOutliers(dir, config, {{5, 30}}, "one outlier in one view");
     testOutliers(dir, config, {{3, 0}, {3, 40}, {8, 12}, {8, 65}}, "two outliers in two views");
     testPoseRecovery(dir, config);
+    testWrongPriorFov(dir, config);
     testSmallTags(dir);
     testStereo(dir, config);
     testFisheye(dir, config);

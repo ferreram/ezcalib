@@ -71,6 +71,22 @@ cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="../install/" -DBUILD
 make -j$(nproc) install
 cd $dir_path
 
+echo ""
+echo "Building PoseLib!"
+echo ""
+
+cd thirdparty
+git clone https://github.com/PoseLib/PoseLib
+cd PoseLib
+# v3 is not released yet
+git checkout 6a636b1d84273d5e3ba97676463476569611572a
+mkdir build
+mkdir install
+cd build/
+cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="../install/" -DWERROR=OFF
+make -j$(nproc) install
+cd $dir_path
+
 
 echo ""
 echo "Building Ezcalib app!"

@@ -44,6 +44,8 @@ We provide different config files as examples:
 
 With an AprilGrid, the corner refinement window is adapted to the size of each tag in the images. Its size can be tuned with `subpix_window_ratio` (default: 0.6) in the config file. Set `adaptive_subpix_window: 0` to use a fixed 11x11 px window instead, which shifts the corners of the tags that are smaller than about 40 px.
 
+The initial focal is estimated from the views of the target. `prior_fov` is only used when this fails, so a rough value is enough. Tilt the target in some of the views: the focal can not be estimated if it always faces the camera.
+
 For multi-camera setups, we exepect as input one folder per camera with the same image names for images taken simultaneously. 
 For instance, for a stereo setup you must provide:
 
@@ -88,6 +90,7 @@ It does not calibrate by itself: it runs the `ezcalib` executable located in the
 * OpenCV 3 or 4
 * Ceres (v2.1 or higher) : https://github.com/ceres-solver/ceres-solver
 * Sophus : https://github.com/strasdat/Sophus
+* PoseLib (v3, not released yet: `build.sh` uses commit [6a636b1](https://github.com/PoseLib/PoseLib/commit/6a636b1d84273d5e3ba97676463476569611572a)) : https://github.com/PoseLib/PoseLib
 * Qt 5 or 6 (optional, for the GUI) : `sudo apt install qt6-base-dev` or `qtbase5-dev`. Without it, or with `cmake .. -DEZCALIB_BUILD_GUI=OFF`, only the command line program is built.
 
 ---
@@ -101,7 +104,7 @@ $ chmod +x build.sh
 $ ./build.sh
 ```
 
-If you wish to use your own version of Opencv, Ceres and Sophus, you can skip this step and build manually:
+If you wish to use your own version of Opencv, Ceres, Sophus and PoseLib, you can skip this step and build manually:
 
 ``` bash
 $ mkdir build

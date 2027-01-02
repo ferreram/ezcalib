@@ -29,6 +29,9 @@ private:
 
   bool processImage(const cv::Mat& _in_img, const std::string &_img_name = "", const double _timestamp = -1.);
 
+  // Set the initial focal from the ones estimated in each view
+  void initFocalFromViews();
+
   void computeCalibration();
   void refineCalibration();
 
@@ -43,6 +46,13 @@ private:
                              const std::vector<double>& _dist_param);
 
   void setupCalibrationProblem(const std::string& _config_file_path);
+
+  // Estimate the pose of a view along with a focal and a distortion coef., without prior calibration
+  bool computePoseAndFocal(const std::vector<cv::Point2f>& _v_px_obs,
+                           const std::vector<Eigen::Vector3d>& _v_wpts,
+                           const IntrinsicsParam& _calib_params,
+                           Sophus::SE3d& _T_world_2_cam,
+                           double& _focal) const;
 
   bool computeP3PRansac(const std::vector<cv::Point2f>& _v_px_obs,
                         const std::vector<Eigen::Vector3d>& _v_wpts,

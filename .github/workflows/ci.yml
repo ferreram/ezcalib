@@ -85,6 +85,28 @@ jobs:
           -DBUILD_SOPHUS_TESTS=OFF
         make -j$(nproc) install
 
+    - name: Cache PoseLib
+      id: cache-poselib
+      uses: actions/cache@v4
+      with:
+        path: thirdparty/PoseLib/install
+        key: poselib-6a636b1-${{ matrix.os }}-${{ matrix.build_type }}
+
+    - name: Build PoseLib
+      if: steps.cache-poselib.outputs.cache-hit != 'true'
+      run: |
+        cd thirdparty
+        git clone https://github.com/PoseLib/PoseLib
+        cd PoseLib
+        git checkout 6a636b1d84273d5e3ba97676463476569611572a
+        mkdir -p build install
+        cd build
+        cmake .. \
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+          -DCMAKE_INSTALL_PREFIX="../install/" \
+          -DWERROR=OFF
+        make -j$(nproc) install
+
     - name: Configure CMake
       run: |
         mkdir -p build

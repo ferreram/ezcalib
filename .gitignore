@@ -3,3 +3,4 @@
 *install/
 thirdparty/ceres*
 thirdparty/Sophus*
+thirdparty/PoseLib*
