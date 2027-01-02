@@ -16,11 +16,44 @@ namespace fs = std::experimental::filesystem;
 namespace
 {
 
+// RANSAC inlier threshold (in pixels) for the initial poses
+constexpr double kRansacErr = 4.;
+
 // Corners whose reprojection error (in pixels) is above this threshold are counted as outliers
 constexpr double kOutlierErr = 1.;
 
 // Minimum number of well fitted views required to refine the calibration
 constexpr int kMinRefineViews = 3;
+
+// Options shared by the estimators of the initial poses
+poselib::AbsolutePoseOptions
+getPoseOptions(const double _max_err)
+{
+  poselib::AbsolutePoseOptions options;
+  options.max_error = _max_err;
+  options.ransac.max_iterations = 1000;
+  options.ransac.min_iterations = 100;
+  options.ransac.success_prob = 0.999;
+
+  // Final refinement on the inliers, with a robust loss as the camera model is only approximated
+  options.bundle.loss_type = poselib::BundleOptions::LossType::CAUCHY;
+  options.bundle.loss_scale = _max_err / kRansacErr;
+  return options;
+}
+
+// Return false if the pose is not finite
+bool
+toSophus(const poselib::CameraPose& _pose, Sophus::SE3d& _T)
+{
+  if (!_pose.q.allFinite() || !_pose.t.allFinite())
+  {
+    return false;
+  }
+
+  // PoseLib stores the real part of the quaternion first
+  _T = Sophus::SE3d(Sophus::SO3d(Eigen::Quaterniond(_pose.q[0], _pose.q[1], _pose.q[2], _pose.q[3])), _pose.t);
+  return true;
+}
 
 void
 printErrorStats(const std::string& _label, std::vector<double> _v_err)
@@ -171,10 +204,12 @@ EZCalibrator::calibrateViews(Camera* _pcamera)
     throw std::runtime_error("No usable view of the calibration target in: " + m_pcamera->m_input_images_path);
   }
 
+  initFocalFromViews();
+
   // Calibrate
   computeCalibration();
 
-  // The initial poses were computed without distortion, and might be wrong for some views
+  // The initial poses might be wrong for some views
   recoverBadViews();
 
   // Calibrate again with the recovered views and without the remaining badly fitted ones
@@ -223,6 +258,16 @@ bool
 EZCalibrator::addView(Camera& _camera, const std::vector<cv::Point2f>& _v_corners_px, const std::string& _img_name, const double _timestamp /*= -1.*/)
 {
   Sophus::SE3d T_world_2_cam;
+  double focal = -1.;
+
+  if (computePoseAndFocal(_v_corners_px, m_pcalib_detector->getTargetCoords(), *_camera.m_pcalib_params, T_world_2_cam, focal))
+  {
+    _camera.m_v_calib_frames.emplace_back(_img_name, _timestamp, _v_corners_px, T_world_2_cam);
+    _camera.m_v_calib_frames.back().m_ini_focal = focal;
+    return true;
+  }
+
+  // Otherwise, rely on the prior focal
   std::vector<int> vinliers;
 
   const bool p3p_success = computeP3PRansac(_v_corners_px, 
@@ -238,6 +283,58 @@ EZCalibrator::addView(Camera& _camera, const std::vector<cv::Point2f>& _v_corner
   }
 
   return p3p_success;
+}
+
+void
+EZCalibrator::initFocalFromViews()
+{
+  auto& v_frames = m_pcamera->m_v_calib_frames;
+
+  std::vector<double> v_focals;
+  v_focals.reserve(v_frames.size());
+  for (const auto& calib_frame : v_frames)
+  {
+    if (calib_frame.m_ini_focal > 0.)
+    {
+      v_focals.push_back(calib_frame.m_ini_focal);
+    }
+  }
+
+  auto& calib_params = *m_pcamera->m_pcalib_params;
+  const double prior_focal = calib_params.getMeanFocal();
+
+  if (v_focals.empty())
+  {
+    std::cout << "\nInitial focal: " << prior_focal << " px, from prior_fov\n";
+    return;
+  }
+
+  // The focal is poorly constrained by the views in which the target faces the camera: use the median
+  std::nth_element(v_focals.begin(), v_focals.begin() + v_focals.size() / 2, v_focals.end());
+  const double focal = v_focals[v_focals.size() / 2];
+
+  std::cout << "\nInitial focal: " << focal << " px, estimated from " << v_focals.size() << " out of " << v_frames.size()
+            << " views (" << prior_focal << " px from prior_fov)\n";
+
+  const std::vector<double> v_pp = calib_params.getPrincipalPoint();
+  calib_params.resetParameters(focal, v_pp[0], v_pp[1]);
+
+  for (auto& calib_frame : v_frames)
+  {
+    // The poses computed with the prior focal have to be updated
+    if (calib_frame.m_ini_focal <= 0.)
+    {
+      Sophus::SE3d T_world_2_cam;
+      std::vector<int> vinliers;
+      if (computeP3PRansac(calib_frame.m_v_corners_px, m_pcalib_detector->getTargetCoords(), calib_params, nullptr, T_world_2_cam, vinliers))
+      {
+        calib_frame.m_T_world_2_cam = T_world_2_cam;
+      }
+    }
+
+    // Only used once, so that calibrating again starts from the last calibration
+    calib_frame.m_ini_focal = -1.;
+  }
 }
 
 void
@@ -649,6 +746,68 @@ EZCalibrator::estimateUncertainties(
   m_pcamera->m_pdist_params->setDistParamsStd(get_scaled_cov(_dist_param));
 }
 
+// Compute Tcw, a focal and a distortion coef. with P5Pfr LO-RANSAC from PoseLib.
+bool
+EZCalibrator::computePoseAndFocal(
+  const std::vector<cv::Point2f>& _v_px_obs,
+  const std::vector<Eigen::Vector3d>& _v_wpts,
+  const IntrinsicsParam& _calib_params,
+  Sophus::SE3d& _T_world_2_cam,
+  double& _focal
+) const
+{
+  assert(_v_px_obs.size() == _v_wpts.size());
+
+  std::vector<Eigen::Vector2d> v_px;
+  std::vector<Eigen::Vector3d> v_wpts;
+  v_px.reserve(_v_px_obs.size());
+  v_wpts.reserve(_v_px_obs.size());
+
+  for (size_t i = 0ul; i < _v_px_obs.size(); ++i)
+  {
+    if (_calib_params.isPointInImage(_v_px_obs[i].x, _v_px_obs[i].y))
+    {
+      v_px.emplace_back(_v_px_obs[i].x, _v_px_obs[i].y);
+      v_wpts.push_back(_v_wpts[i]);
+    }
+  }
+
+  // The minimal solver uses 5 points: ask for more to trust the result
+  const size_t nb_min_inliers = _v_wpts.size() >= 32ul ? 32ul : 8ul;
+  if (v_px.size() < nb_min_inliers)
+  {
+    return false;
+  }
+
+  poselib::AbsolutePoseOptions options = getPoseOptions(kRansacErr);
+  options.estimate_focal_length = true;
+  options.estimate_extra_params = true;
+
+  // The division model handles both the usual lenses and the fisheye ones with a single coef.
+  // The focal is only used to normalize the points, and the principal point is not estimated.
+  const std::vector<double> v_pp = _calib_params.getPrincipalPoint();
+  poselib::Image image;
+  image.camera = poselib::Camera("SIMPLE_DIVISION", {_calib_params.getMeanFocal(), v_pp[0], v_pp[1], 0.}, 0, 0);
+
+  std::vector<char> v_is_inlier;
+  poselib::estimate_absolute_pose(v_px, v_wpts, options, &image, &v_is_inlier);
+
+  const size_t nb_inliers = std::count_if(v_is_inlier.begin(), v_is_inlier.end(), [](const char _is_inlier) { return _is_inlier != 0; });
+  const double focal = image.camera.focal();
+
+  std::cout << "\n >>>>>>>> Pose + focal nb inliers : " << nb_inliers << " out of " << v_px.size() << " pts (focal: " << focal << " px)\n";
+
+  // Reject the focals that do not correspond to any usual lens (FOV of about 5 to 170 degrees)
+  const double img_size = 2. * std::max(v_pp[0], v_pp[1]);
+  if (nb_inliers < nb_min_inliers || !(focal > 0.04 * img_size && focal < 12. * img_size) || !toSophus(image.pose, _T_world_2_cam))
+  {
+    return false;
+  }
+
+  _focal = focal;
+  return true;
+}
+
 // Compute Tcw with P3P LO-RANSAC from PoseLib.
 bool 
 EZCalibrator::computeP3PRansac(
@@ -697,24 +856,13 @@ EZCalibrator::computeP3PRansac(
   }
 
   // The points are already normalized, so the thresholds are as well
-  const double px_size = 1. / _calib_params.getMeanFocal();
-  const poselib::Camera identity_cam("SIMPLE_PINHOLE", {1., 0., 0.}, 0, 0);
+  const poselib::AbsolutePoseOptions options = getPoseOptions(kRansacErr / _calib_params.getMeanFocal());
 
-  poselib::RansacOptions ransac_options;
-  ransac_options.max_iterations = 1000;
-  ransac_options.min_iterations = 100;
-  ransac_options.success_prob = 0.999;
-  ransac_options.max_reproj_error = 4. * px_size;
+  poselib::Image image;
+  image.camera = poselib::Camera("SIMPLE_PINHOLE", {1., 0., 0.}, 0, 0);
 
-  // Final refinement on the inliers. The robust loss limits the effect of the corners
-  // that are the most distorted, as the distortion is ignored for the initial poses.
-  poselib::BundleOptions bundle_options;
-  bundle_options.loss_type = poselib::BundleOptions::LossType::CAUCHY;
-  bundle_options.loss_scale = px_size;
-
-  poselib::CameraPose pose;
   std::vector<char> v_is_inlier;
-  poselib::estimate_absolute_pose(v_unpx, v_wpts, identity_cam, ransac_options, bundle_options, &pose, &v_is_inlier);
+  poselib::estimate_absolute_pose(v_unpx, v_wpts, options, &image, &v_is_inlier);
 
   _v_inliers.clear();
   for (size_t i = 0ul; i < v_is_inlier.size(); ++i)
@@ -730,15 +878,11 @@ EZCalibrator::computeP3PRansac(
   // 3 points always fit a P3P solution: at least one more is needed to trust it
   const size_t nb_min_inliers = m_pcalib_detector->getTargetCoords().size() >= 32ul ? 32ul : 4ul;
 
-  if (_v_inliers.size() < nb_min_inliers || !pose.q.allFinite() || !pose.t.allFinite())
+  if (_v_inliers.size() < nb_min_inliers || !toSophus(image.pose, _T_world_2_cam))
   {
     std::cout << "P3P failed... Skipping frame!\n";
     return false;
   }
-
-  // PoseLib stores the real part of the quaternion first
-  const Eigen::Quaterniond q(pose.q[0], pose.q[1], pose.q[2], pose.q[3]);
-  _T_world_2_cam = Sophus::SE3d(Sophus::SO3d(q), pose.t);
 
   return true;
 }

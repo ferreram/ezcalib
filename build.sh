@@ -78,11 +78,12 @@ echo ""
 cd thirdparty
 git clone https://github.com/PoseLib/PoseLib
 cd PoseLib
-git checkout v2.0.5
+# v3 is not released yet
+git checkout 6a636b1d84273d5e3ba97676463476569611572a
 mkdir build
 mkdir install
 cd build/
-cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="../install/"
+cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="../install/" -DWERROR=OFF
 make -j$(nproc) install
 cd $dir_path
 

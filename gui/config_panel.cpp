@@ -160,7 +160,7 @@ ConfigPanel::addCamera(const CalibConfig::CameraConfig& _config)
   layout->addRow("Distortion", form.dist_model);
 
   form.prior_fov = makeNumberEdit();
-  form.prior_fov->setToolTip("Rough value from which the calibration starts, below 180 degrees");
+  form.prior_fov->setToolTip("Rough value, below 180 degrees. Only used if the focal can not be estimated from the images");
   setNumber(form.prior_fov, _config.prior_fov);
   layout->addRow("Prior FOV (deg)", form.prior_fov);
 

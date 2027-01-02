@@ -57,8 +57,8 @@ endif (Ceres_FOUND)
 
 # PoseLib
 # First search for a custom build of PoseLib within this project
-# (v2.0.5 reports 2.0.4 as its version)
-find_package(PoseLib 2.0.4 REQUIRED
+# (v3 estimates the pose along with the focal and the distortion, v2 does not)
+find_package(PoseLib 3.0 REQUIRED
   HINTS ${PROJECT_SOURCE_DIR}/thirdparty/PoseLib/install/lib/cmake/PoseLib/
 )
 
