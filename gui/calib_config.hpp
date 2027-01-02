@@ -2,6 +2,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <optional>
 #include <vector>
 
 // Parameters of the calibration, stored in the same config files as the ones used by the CLI
@@ -23,7 +24,13 @@ struct CalibConfig
   double  square_size    = 0.05;
   double  tag_size       = 0.06;
   double  tag_space      = 0.25;
-  bool    debug          = false;
+
+  // Optional settings of the AprilGrid. If they are not set, they are not written to the config file,
+  // so that the calibration uses its own default values.
+  std::optional<bool>   adaptive_subpix_window;
+  std::optional<double> subpix_window_ratio;
+
+  bool debug = false;
 
   // Explains what would prevent the calibration from running (empty if nothing does)
   QString checkInputs() const;

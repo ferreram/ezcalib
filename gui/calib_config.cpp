@@ -106,6 +106,10 @@ CalibConfig::checkInputs() const
   {
     return "The sizes of the target must be positive.";
   }
+  if (target_type == "aprilgrid" && subpix_window_ratio && !(*subpix_window_ratio > 0. && *subpix_window_ratio <= 1.))
+  {
+    return "The window ratio must be above 0 and at most 1. Leave it empty to use the default value.";
+  }
   return {};
 }
 
@@ -148,6 +152,16 @@ CalibConfig::save(const QString& _path) const
     text += "\n# tag_space: ratio of the space between tags wrt. the size of the tags";
     text += "\ntag_size: " + toText(tag_size);
     text += "\ntag_space: " + toText(tag_space) + "\n";
+    if (adaptive_subpix_window)
+    {
+      text += "\n# Corner refinement window: 1 to adapt it to the size of the tags in the images, 0 for a fixed one";
+      text += "\nadaptive_subpix_window: " + QString::number(*adaptive_subpix_window) + "\n";
+    }
+    if (subpix_window_ratio)
+    {
+      text += "\n# Lower for smaller adaptive windows";
+      text += "\nsubpix_window_ratio: " + toText(*subpix_window_ratio) + "\n";
+    }
   }
   text += "\ndebug: " + QString::number(debug) + "\n";
 
@@ -222,6 +236,12 @@ CalibConfig::load(const QString& _path)
     {
       config.tag_size  = get("tag_size").real();
       config.tag_space = get("tag_space").real();
+
+      const cv::FileNode adaptive = file["adaptive_subpix_window"], ratio = file["subpix_window_ratio"];
+      if (!adaptive.empty())
+        config.adaptive_subpix_window = static_cast<int>(adaptive) != 0;
+      if (!ratio.empty())
+        config.subpix_window_ratio = ratio.real();
     }
     config.debug = static_cast<int>(file["debug"]) != 0;
 

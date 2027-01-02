@@ -17,6 +17,7 @@
 
 #include "calib_config.hpp"
 #include "calib_report.hpp"
+#include "config_panel.hpp"
 #include "main_window.hpp"
 
 static int nb_failures = 0;
@@ -138,6 +139,36 @@ testConfig(const QString& _dir)
              && a.prior_fov == b.prior_fov;
     }
     check(same, "the config is unchanged by saving and loading it, with " + std::to_string(nb_cams) + " camera(s)");
+  }
+}
+
+// The optional settings must be kept as they are, including when they are not set
+static void
+testOptionalSettings(const QString& _dir)
+{
+  CalibConfig config;
+  config.target_type = "aprilgrid";
+
+  ConfigPanel panel;
+  for (const std::optional<bool>& adaptive :
+       {std::optional<bool>(true), std::optional<bool>(false), std::optional<bool>()})
+  {
+    for (const std::optional<double>& ratio : {std::optional<double>(1. / 3.), std::optional<double>()})
+    {
+      config.adaptive_subpix_window = adaptive;
+      config.subpix_window_ratio    = ratio;
+      config.save(_dir + "/options_in.yaml");
+
+      panel.setConfig(CalibConfig::load(_dir + "/options_in.yaml"));
+      panel.config().save(_dir + "/options_out.yaml");
+
+      const CalibConfig out     = CalibConfig::load(_dir + "/options_out.yaml");
+      const QByteArray  content = readFile(_dir + "/options_out.yaml");
+      check(out.adaptive_subpix_window == adaptive && out.subpix_window_ratio == ratio
+                && content.contains("\nadaptive_subpix_window:") == adaptive.has_value()
+                && content.contains("\nsubpix_window_ratio:") == ratio.has_value(),
+            "the corner window options are kept by the GUI");
+    }
   }
 }
 
@@ -283,6 +314,7 @@ main(int argc, char* argv[])
   try
   {
     testConfig(dir.path());
+    testOptionalSettings(dir.path());
     testCalibration(dir.path(), argc > 1 ? argv[1] : "");
   }
   catch (const std::exception& e)

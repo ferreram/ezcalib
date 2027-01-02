@@ -14,6 +14,8 @@
 #include <QVBoxLayout>
 #include <algorithm>
 
+#include "target_detectors/aprilgrid_detector.hpp"
+
 namespace
 {
 
@@ -87,6 +89,25 @@ ConfigPanel::ConfigPanel(QWidget* _parent)
   april_form->addRow("Tag size (m)", m_tag_size);
   april_form->addRow("Tag spacing ratio", m_tag_space);
   m_tag_space->setToolTip("Space between two tags divided by the size of a tag");
+
+  // No value: not written to the config file, so the default is the one of the calibration
+  m_subpix_window = new QComboBox;
+  m_subpix_window->addItem("Default");
+  m_subpix_window->addItem("Fixed size", false);
+  m_subpix_window->addItem("Adapted to the tags", true);
+  m_subpix_window->setToolTip(
+      "Window used to refine the corners. Adapt it if some tags are smaller than about 40 px in the images.\n"
+      "The log shows the one that is used.");
+  m_subpix_ratio = makeNumberEdit();
+  m_subpix_ratio->setPlaceholderText(
+      QString("Default (%1)").arg(double(AprilTagCalibDetector::kDefaultSubpixWindowRatio)));
+  m_subpix_ratio->setToolTip("Size of the adaptive window, above 0 and at most 1. Above 0.7, the corners get shifted.");
+  april_form->addRow("Corner window", m_subpix_window);
+  april_form->addRow("Window ratio", m_subpix_ratio);
+  connect(m_subpix_window, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this, [this] {
+    const QVariant adaptive = m_subpix_window->currentData();
+    m_subpix_ratio->setEnabled(!adaptive.isValid() || adaptive.toBool());
+  });
   target_layout->addWidget(m_aprilgrid_form);
 
   m_target_help = new QLabel;
@@ -223,7 +244,11 @@ ConfigPanel::config() const
   config.square_size    = m_square_size->text().toDouble();
   config.tag_size       = m_tag_size->text().toDouble();
   config.tag_space      = m_tag_space->text().toDouble();
-  config.debug          = m_debug->isChecked();
+  if (m_subpix_window->currentData().isValid())
+    config.adaptive_subpix_window = m_subpix_window->currentData().toBool();
+  if (!m_subpix_ratio->text().isEmpty())
+    config.subpix_window_ratio = m_subpix_ratio->text().toDouble();
+  config.debug = m_debug->isChecked();
   return config;
 }
 
@@ -247,6 +272,10 @@ ConfigPanel::setConfig(const CalibConfig& _config)
   setNumber(m_square_size, _config.square_size);
   setNumber(m_tag_size, _config.tag_size);
   setNumber(m_tag_space, _config.tag_space);
+  m_subpix_window->setCurrentIndex(!_config.adaptive_subpix_window ? 0 : *_config.adaptive_subpix_window ? 2 : 1);
+  m_subpix_ratio->clear();
+  if (_config.subpix_window_ratio)
+    setNumber(m_subpix_ratio, *_config.subpix_window_ratio);
   m_debug->setChecked(_config.debug);
   updateTargetForm();
   emit inputsChanged();
