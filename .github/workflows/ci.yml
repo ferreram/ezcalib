@@ -139,3 +139,33 @@ jobs:
     #     name: ezcalib-${{ matrix.os }}-${{ matrix.build_type }}
     #     path: install/bin/ezcalib
     #     retention-days: 7
+
+  docker:
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Build the image
+      run: docker build -t ezcalib .
+
+    # The image uses the Ceres of Ubuntu, unlike the build job: run the tests with it too
+    - name: Test in the build stage
+      run: |
+        docker build --target build -t ezcalib-build .
+        docker run --rm ezcalib-build bash -ec '
+          cmake -S /ezcalib -B /ezcalib/build -DBUILD_TESTING=ON
+          cmake --build /ezcalib/build -j"$(nproc)"
+          cd /ezcalib/build
+          ctest --output-on-failure'
+
+    # Fails if a runtime library is missing from the final image
+    - name: Start the programs of the final image
+      run: |
+        docker run --rm ezcalib > usage.txt || true
+        grep "Usage" usage.txt
+        # The GUI must still be running when it is stopped by the timeout (exit code 124)
+        code=0
+        docker run --rm -e QT_QPA_PLATFORM=offscreen --entrypoint timeout ezcalib 5 ezcalib_gui || code=$?
+        test "$code" -eq 124
